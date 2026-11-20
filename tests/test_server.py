@@ -125,6 +125,17 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((card['title'], card['reason']), ('Доработать ОСВ','Подходит по навыкам.'))
         self.assertNotIn('**', result['answer'])
 
+    def test_numbered_titles_and_links_without_ids(self):
+        self.post('/api/leads/import', {'title':'Доработать ОСВ', 'description':'Отчёт', 'url':'https://1clancer.ru/task/79712'})
+        self.post('/api/leads/import', {'title':'Изменить форму', 'description':'Правки'})
+        response = ('Привет! Топ-2\n\n**1. ОСВ — 82, 1clancer**\nПодходит.\n'
+                    'https://1clancer.ru/task/79712\n\n**2. Изменить форму — 72, fl.ru**\nОписание')
+        with patch('main.CloudAnalyzer.from_environment') as factory:
+            factory.return_value.chat.return_value = response
+            _, result = self.post('/api/v1/chat', {'messages':['Топ 2']})
+        self.assertEqual([c['title'] for c in result['recommendations']], ['Доработать ОСВ','Изменить форму'])
+        self.assertNotIn('**', result['answer'])
+
     def test_analysis_and_consultation_route_to_separate_models(self):
         _, imported = self.post('/api/leads/import', {'title':'Отчёт 1С', 'description':'Загрузка из Excel'})
         lead_id = imported['id']

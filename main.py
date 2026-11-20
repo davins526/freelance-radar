@@ -294,17 +294,28 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
                             cards.setdefault(item['id'], {**by_id[item['id']],
                                                          'reason':reason[:350] if isinstance(reason,str) else ''})
                     # Older model responses put each recommended lead in a numbered Markdown item.
-                    if not reply:
-                        entries = re.split(r'(?m)^\s*(?:\*\*)?\d+[.)]\s+', response)
+                    if not cards:
+                        raw = reply.get('answer', response)
+                        raw = raw if isinstance(raw, str) else ''
+                        entries = re.split(r'(?m)^\s*(?:\*\*)?\d+[.)]\s+', raw)
                         for entry in entries[1:]:
                             match = re.match(r'(?:\*\*)?id\s*[:#]?\s*(\d+)\b', entry, re.I)
-                            if not match or int(match[1]) not in by_id:
-                                continue
-                            lead = by_id[int(match[1])]
+                            lead = by_id.get(int(match[1])) if match else None
+                            if not lead:
+                                urls = {url.rstrip(').,*/') for url in re.findall(r'https?://[^\s<>]+', entry)}
+                                heading = entry.splitlines()[0].strip('* ').casefold() if entry.strip() else ''
+                                candidates = [row for row in leads if row['url'] and row['url'].rstrip('/') in urls]
+                                if not candidates:
+                                    candidates = [row for row in leads if row['title'] and
+                                                  (heading == row['title'].casefold() or
+                                                   heading.startswith(row['title'].casefold() + ' —'))]
+                                if len(candidates) != 1:
+                                    continue
+                                lead = candidates[0]
                             lines = entry.splitlines()[1:]
                             reason = ' '.join(line.strip() for line in lines if line.strip() and 'http' not in line)
                             cards.setdefault(lead['id'], {**lead, 'reason':reason[:350]})
-                    answer = reply.get('answer')
+                    answer = None if cards and not recommendations else reply.get('answer')
                     if not isinstance(answer, str):
                         answer = 'Подборка заказов' if cards else response
                     return self.respond({'answer':answer, 'recommendations':list(cards.values())})

@@ -76,14 +76,22 @@
   function safeUrl(str) {
     try {let u=new URL(str); return ['https:','http:'].includes(u.protocol)?u.href:'';} catch {return '';}
   }
-  function salaryText(item) {
+  const titlePrice = /;\s*цена:\s*(\d[\d\s]*(?:[.,]\d{1,2})?)\s*(?:руб\.?|₽|RUB)\s*$/i;
+  function salaryAmount(item) {
     const {salary_from:from,salary_to:to,currency} = item;
-    if (item.source === 'hh' && item.description_excerpt && from == null && to == null) return 'Оплата указана в сводке, если её передал HH';
-    if (from == null && to == null) return 'Бюджет не указан';
+    if (from == null && to == null) {
+      const listed = titlePrice.exec(item.title);
+      return listed ? Number(listed[1].replace(/\s/g,'').replace(',','.')).toLocaleString('ru-RU') + ' ₽' : '';
+    }
     const fmt = n => Number(n).toLocaleString('ru-RU');
     const unit = ['RUR', 'RUB'].includes(currency) ? '₽' : currency || '';
     const amount = from === to ? fmt(from) : from == null ? `до ${fmt(to)}` : to == null ? `от ${fmt(from)}` : `${fmt(from)} – ${fmt(to)}`;
-    return `${item.employment === 'Фриланс-заказ' ? 'Бюджет заказа' : 'Оплата в вакансии'}: ${amount} ${unit}`.trim();
+    return `${amount} ${unit}`.trim();
+  }
+  function salaryText(item) {
+    const amount = salaryAmount(item);
+    if (amount) return `${item.employment === 'Фриланс-заказ' ? 'Бюджет заказа' : 'Оплата в вакансии'}: ${amount}`;
+    return item.source === 'hh' && item.description_excerpt ? 'Оплата указана в сводке, если её передал HH' : 'Бюджет не указан';
   }
   function rowHtml(item) {
     const conf = (item.config_names || []).slice(0,2).map(badge).join('') || '<span class="muted-text">—</span>';
@@ -469,16 +477,110 @@
   }));
   const chatForm = $('chat-form');
   const chatMessage = $('chat-message');
-  const chatSend = chatForm.querySelector('button');
+  const chatSend = chatForm.querySelector('.chat-send');
+  const chatTop = $('chat-top');
   const chatHistory = [];
   let chatPending = false;
   chatMessage.addEventListener('input',()=>{chatSend.disabled=chatPending || !chatMessage.value.trim()});
   chatMessage.addEventListener('keydown',event=>{
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      if (!chatSend.disabled) chatForm.requestSubmit();
+      if (!chatSend.disabled) chatForm.requestSubmit(chatSend);
     }
   });
+  function rankedOrderCount(text) {
+    // Only a plain ranking is local. Requests with extra criteria go to the consultant.
+    const query = text.toLowerCase().replace(/[!?.,:;–—-]/g, ' ').replace(/\s+/g, ' ').trim();
+    const match = /^(?:(?:чат|привет|покажи|дай|выведи|пожалуйста|есть варианты по заказам) )*топ(?: ([1-9]\d?))?(?: (?:заказов|заказа|заказ))?(?: по оценке)?$/.exec(query);
+    return match ? Number(match[1] || 5) : 0;
+  }
+
+  function orderHost(url) {
+    const href = safeUrl(url);
+    return href ? new URL(href).hostname.replace(/^www\./, '') : '';
+  }
+
+  async function rankedOrders(limit) {
+    const recommendations = [];
+    let offset = 0;
+    while (recommendations.length < limit) {
+      const query = new URLSearchParams({project:'orders', sort:'score', limit:pageSize, offset});
+      const page = await getJson('/api/v1/leads?' + query);
+      for (const item of page.items) {
+        if (item.demo || item.source === 'telegram' || ['t.me','telegram.me'].includes(orderHost(item.url))) continue;
+        recommendations.push(item);
+        if (recommendations.length === limit) break;
+      }
+      if (!page.has_more || !page.items.length) break;
+      offset += page.items.length;
+    }
+    const answer = recommendations.length ? 'Заказы по оценке Radar' : 'В базе пока нет фриланс-заказов для подборки.';
+    return {answer, recommendations};
+  }
+
+  function orderLinkKey(value) {
+    const href = safeUrl(value);
+    if (!href) return '';
+    const url = new URL(href);
+    for (const key of Array.from(url.searchParams.keys())) {
+      if (/^(utm_|hhtm)|^(gclid|fbclid)$/i.test(key)) url.searchParams.delete(key);
+    }
+    url.searchParams.sort();
+    const host = url.host.replace(/^www\./, '');
+    let path = url.pathname.replace(/\/+$/, '');
+    if (host === '1clancer.ru') path = path.replace(/^\/offer\/taskId=/i, '/task/');
+    return host + path + url.search;
+  }
+
+  async function consultantReply(question) {
+    const reply = await postJson('/api/v1/chat',{messages:[...chatHistory.slice(-10),question]});
+    const answer = reply.answer || '';
+    const list = /^\s*(?:\*\*)?\d+[.)]\s+/m.test(answer);
+    if (reply.recommendations?.length) {
+      return {answer:list ? 'Подборка заказов' : answer, recommendations:reply.recommendations};
+    }
+    // A running older server may still return only prose. Link identities survive paraphrased titles.
+    const links = answer.match(/https?:\/\/[^\s<>"\])]+/gi) || [];
+    if (!links.length || (!list && links.length < 2)) return reply;
+    const keys = [...new Set(links.map(link=>orderLinkKey(link.replace(/[.,;*!]+$/,''))).filter(Boolean))];
+    let items = state.items;
+    if (!keys.every(key=>items.some(item=>orderLinkKey(item.url) === key))) {
+      try {
+        // The consultant receives the first 100 leads ordered by score, independent of the list filters.
+        items = (await getJson('/api/v1/leads?sort=score&limit=100')).items;
+      } catch {
+        return reply;
+      }
+    }
+    const byLink = new Map(items.filter(item=>!item.demo).map(item=>[orderLinkKey(item.url),item]));
+    const recommendations = keys.map(key=>byLink.get(key)).filter(Boolean);
+    return {
+      answer:list && recommendations.length && recommendations.length === keys.length ? 'Подборка заказов' : answer,
+      recommendations
+    };
+  }
+
+  function chatOrderCard(item) {
+    const href = safeUrl(item.url);
+    const platform = (item.source === 'openradar' && orderHost(href)) || sources[item.source] || item.source || 'Не указана';
+    const title = item.title.replace(titlePrice, '').trim() || item.title;
+    const budget = salaryAmount(item);
+    const description = (item.description || '').replace(/\s+/g, ' ').trim();
+    const summary = item.reason || (description.length > 210 ? description.slice(0,210).replace(/\s+\S*$/, '') + '…' : description);
+    const score = Number.isFinite(item.score) ? Math.max(0, Math.min(100,item.score)) : null;
+    const card = document.createElement('article');
+    card.className = 'chat-card';
+    card.innerHTML = `
+      <header class="chat-card-head"><h3>${escapeHtml(title)}</h3><span class="chat-platform" aria-label="Площадка">${escapeHtml(platform)}</span></header>
+      <dl class="chat-card-fields">
+        <div><dt>Бюджет</dt><dd class="chat-budget">${escapeHtml(budget || 'Не указан')}</dd></div>
+        <div><dt>Оценка Radar</dt><dd class="chat-score">${score === null ? 'Нет оценки' : `<strong>${score}<small>/100</small></strong><meter min="0" max="100" value="${score}" aria-hidden="true"></meter>`}</dd></div>
+      </dl>
+      ${summary ? `<div class="chat-summary"><span class="fieldlabel">${item.reason ? 'Почему подходит' : 'Кратко о задаче'}</span><p>${escapeHtml(summary)}</p></div>` : ''}
+      <footer>${href ? `<a class="chat-card-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Открыть объявление <span aria-hidden="true">↗</span></a>` : '<span class="muted-text">Ссылка не указана</span>'}</footer>`;
+    return card;
+  }
+
   function showChatMessage(text, assistant=false, cards=[]) {
     const message = document.createElement('div');
     message.className = 'chat-message';
@@ -501,20 +603,7 @@
     if (cards.length) {
       const grid = document.createElement('div');
       grid.className = 'chat-cards';
-      for (const item of cards) {
-        const card = document.createElement('article');
-        card.className = 'chat-card';
-        const title = escapeHtml(item.title);
-        const href = safeUrl(item.url);
-        const budget = item.salary_from != null || item.salary_to != null ? salaryText(item) : '';
-        card.innerHTML = `
-          <div class="chat-card-meta"><span>${escapeHtml(sources[item.source] || item.source)}</span><span class="chat-fit" title="Оценка Radar">Совпадение · ${escapeHtml(item.score)}/100</span></div>
-          <h3>${href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
-          ${item.reason ? `<p>${escapeHtml(item.reason)}</p>` : ''}
-          ${budget ? `<div class="chat-budget">Бюджет · ${escapeHtml(budget)}</div>` : ''}
-          ${href ? `<a class="chat-card-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Открыть объявление <span aria-hidden="true">↗</span></a>` : ''}`;
-        grid.append(card);
-      }
+      grid.append(...cards.map(chatOrderCard));
       message.append(grid);
     }
     const thread = $('chat-thread');
@@ -525,15 +614,20 @@
   }
   chatForm.addEventListener('submit',async event=>{
     event.preventDefault();
-    const text = chatMessage.value.trim();
+    const quick = chatTop && event.submitter === chatTop;
+    const text = quick ? chatTop.textContent : chatMessage.value.trim();
     if (!text || chatPending) return;
     const message = showChatMessage(text);
     chatPending = true;
-    chatMessage.value = '';
+    if (!quick) chatMessage.value = '';
     chatSend.disabled = true;
+    if (chatTop) chatTop.disabled = true;
     $('chat-status').textContent = 'Radar отвечает…';
     try {
-      const {answer,recommendations=[]} = await postJson('/api/v1/chat',{messages:[...chatHistory.slice(-10),text]});
+      const count = rankedOrderCount(text);
+      const {answer,recommendations=[]} = count
+        ? await rankedOrders(count)
+        : await consultantReply(text);
       showChatMessage(answer,true,recommendations);
       const previousSelection = recommendations.map(item=>`${item.id}. ${item.title}`).join('\n');
       chatHistory.push(text,[answer,previousSelection].filter(Boolean).join('\n').slice(0,6000));
@@ -542,10 +636,11 @@
     } catch(error) {
       message.remove();
       if (!$('chat-thread').children.length) $('chat-thread').classList.add('hidden');
-      if (!chatMessage.value) chatMessage.value = text;
+      if (!quick && !chatMessage.value) chatMessage.value = text;
       $('chat-status').textContent = error.message;
     } finally {
       chatPending = false;
+      if (chatTop) chatTop.disabled = false;
       chatSend.disabled = !chatMessage.value.trim();
     }
   });

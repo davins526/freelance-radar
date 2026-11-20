@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory() as d:
             page.locator('#chat-message').fill('Какие лиды перспективные?')
             page.locator('#chat-message').press('Enter')
             expect(page.locator('#chat-thread .chat-answer > p')).to_have_text('Готов помочь.')
-            expect(page.locator('.chat-card h3 a')).to_have_attribute('href','https://example.org/order')
+            expect(page.locator('.chat-card-link')).to_have_attribute('href','https://example.org/order')
             expect(page.locator('.chat-card')).to_contain_text('84/100')
             expect(page.locator('.chat-budget')).to_contain_text('₽')
             expect(page.locator('#chat-message')).to_have_value('')
@@ -170,6 +170,45 @@ with tempfile.TemporaryDirectory() as d:
             expect(page.locator('#chat-thread')).to_contain_text('Сообщение с телефона')
             expect(page.locator('#chat-thread .chat-answer > p')).to_have_text('Готов помочь.')
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'Chat overflows at 320 px'
+            # Exercise the actual list API and composer without a model or a stubbed ranking.
+            page.unroute('**/api/v1/chat')
+            for index in range(5):
+                result = page.request.post(base+'/api/leads/import', data={
+                    'title': 'Доработать ОСВ; Цена: 1000 руб.' if index == 0 else f'Заказ на отчёт {index}',
+                    'description':'Добавить колонку в отчёт 1С:БП',
+                    'url':f'https://1clancer.ru/task/{90010+index}'})
+                assert result.ok
+            model_calls = []
+            page.on('request', lambda req: model_calls.append(req.url) if req.url.endswith('/api/v1/chat') else None)
+            page.locator('#chat-message').fill('топ 5 заказов')
+            page.locator('#chat-message').press('Enter')
+            selection = page.locator('.chat-answer').last
+            panels = selection.locator('.chat-card')
+            expect(panels).to_have_count(5)
+            expect(selection.locator('dt',has_text='Бюджет')).to_have_count(5)
+            expect(selection.locator('dt',has_text='Оценка Radar')).to_have_count(5)
+            expect(selection.locator('.chat-card-link')).to_have_count(5)
+            osv = panels.filter(has=page.get_by_role('heading',name='Доработать ОСВ',exact=True))
+            expect(osv.locator('.chat-budget')).to_have_text('1 000 ₽')
+            expect(osv.locator('.chat-card-link')).to_have_attribute('href','https://1clancer.ru/task/90010')
+            assert len({round(card.bounding_box()['x']) for card in panels.all()}) == 1
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.set_viewport_size({'width':1470,'height':965})
+            assert len({round(card.bounding_box()['x']) for card in panels.all()}) > 1
+            page.locator('#chat-message').fill('Мой черновик')
+            page.get_by_role('button',name='Топ-5 заказов').click()
+            expect(page.locator('.chat-answer').last.locator('.chat-card')).to_have_count(5)
+            expect(page.locator('#chat-message')).to_have_value('Мой черновик')
+            assert not model_calls, 'A plain top-five request contacted the model'
+            # An older server may return a Markdown list even when the JS has been updated.
+            page.route('**/api/v1/chat',lambda route:route.fulfill(json={'answer':
+                '## Подборка\n**1. Другая формулировка**\nhttps://1clancer.ru/task/90010\n'
+                '**2. Ещё один вариант**\nhttps://1clancer.ru/task/90011'}))
+            page.locator('#chat-message').fill('Подбери варианты для БП')
+            page.locator('#chat-message').press('Enter')
+            expect(page.locator('.chat-answer').last.locator('.chat-card')).to_have_count(2)
+            expect(page.locator('.chat-answer').last).not_to_contain_text('**')
+            assert len(model_calls) == 1
             assert errors==[], 'Browser console errors: '+str(errors)
             browser.close()
             print('BROWSER SMOKE: OK — list, filtering, details, favorite, import, CRM status, history, pipeline, scan error handling; zero JS errors')

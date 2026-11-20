@@ -114,6 +114,17 @@ class ServerTests(unittest.TestCase):
         card, = result['recommendations']
         self.assertEqual((card['id'],card['title'],card['salary_from']), (lead_id,'Чат: реальное название',None))
 
+    def test_chat_recovers_numbered_markdown_recommendations(self):
+        _, imported = self.post('/api/leads/import', {'title':'Доработать ОСВ', 'description':'Отчёт'})
+        with patch('main.CloudAnalyzer.from_environment') as factory:
+            factory.return_value.chat.return_value = (
+                f"Топ заказов\n\n**1. id {imported['id']} — score 82** — ОСВ\n"
+                "Подходит по навыкам.\nhttps://example.org/fictional")
+            _, result = self.post('/api/v1/chat', {'messages':['Топ 5']})
+        card, = result['recommendations']
+        self.assertEqual((card['title'], card['reason']), ('Доработать ОСВ','Подходит по навыкам.'))
+        self.assertNotIn('**', result['answer'])
+
     def test_analysis_and_consultation_route_to_separate_models(self):
         _, imported = self.post('/api/leads/import', {'title':'Отчёт 1С', 'description':'Загрузка из Excel'})
         lead_id = imported['id']

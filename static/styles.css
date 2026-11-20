@@ -76,6 +76,8 @@ h1, h2, h3, p { margin: 0; }
 .chat-card h3 { font-size: 15px; line-height: 1.35; }
 .chat-card p { font-size: 13px; color: var(--soft); }
 .chat-budget { font-size: 13px; font-weight: 650; }
+.chat-answer .chat-card-link { display: inline-flex; gap: 6px; align-items: center; min-height: 36px; padding: 7px 12px; border-radius: 8px; background: #292929; text-decoration: none; }
+.chat-card-link:hover { background: #383838; }
 .chat-card-link { margin-top: auto; align-self: start; font-size: 13px; padding-top: 4px; }
 .chat-composer { display: grid; gap: 9px; padding: 14px; border: 1px solid #ffffff28; border-radius: 17px; background: #191919; }
 .chat-composer:focus-within { border-color: #ffffff55; }

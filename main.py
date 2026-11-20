@@ -293,6 +293,17 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
                             reason = item.get('reason')
                             cards.setdefault(item['id'], {**by_id[item['id']],
                                                          'reason':reason[:350] if isinstance(reason,str) else ''})
+                    # Older model responses put each recommended lead in a numbered Markdown item.
+                    if not reply:
+                        entries = re.split(r'(?m)^\s*(?:\*\*)?\d+[.)]\s+', response)
+                        for entry in entries[1:]:
+                            match = re.match(r'(?:\*\*)?id\s*[:#]?\s*(\d+)\b', entry, re.I)
+                            if not match or int(match[1]) not in by_id:
+                                continue
+                            lead = by_id[int(match[1])]
+                            lines = entry.splitlines()[1:]
+                            reason = ' '.join(line.strip() for line in lines if line.strip() and 'http' not in line)
+                            cards.setdefault(lead['id'], {**lead, 'reason':reason[:350]})
                     answer = reply.get('answer')
                     if not isinstance(answer, str):
                         answer = 'Подборка заказов' if cards else response

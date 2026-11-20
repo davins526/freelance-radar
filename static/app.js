@@ -508,10 +508,10 @@
         const href = safeUrl(item.url);
         const budget = item.salary_from != null || item.salary_to != null ? salaryText(item) : '';
         card.innerHTML = `
-          <div class="chat-card-meta"><span>${escapeHtml(sources[item.source] || item.source)}</span><span class="chat-fit" title="Оценка Radar">◇ ${escapeHtml(item.score)}/100</span></div>
+          <div class="chat-card-meta"><span>${escapeHtml(sources[item.source] || item.source)}</span><span class="chat-fit" title="Оценка Radar">Совпадение · ${escapeHtml(item.score)}/100</span></div>
           <h3>${href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
           ${item.reason ? `<p>${escapeHtml(item.reason)}</p>` : ''}
-          ${budget ? `<div class="chat-budget">${escapeHtml(budget)}</div>` : ''}
+          ${budget ? `<div class="chat-budget">Бюджет · ${escapeHtml(budget)}</div>` : ''}
           ${href ? `<a class="chat-card-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Открыть объявление <span aria-hidden="true">↗</span></a>` : ''}`;
         grid.append(card);
       }

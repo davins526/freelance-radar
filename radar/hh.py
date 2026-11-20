@@ -199,6 +199,10 @@ class HHClient:
 
     def collect(self, queries: list[str], *, limit_per_query: int = 15, max_details: int = 30,
                 project_only=False) -> list[dict]:
+        return list(self.iter_details(queries, limit_per_query=limit_per_query, max_details=max_details,
+                                      project_only=project_only))
+
+    def iter_details(self, queries, *, limit_per_query=15, max_details=30, project_only=False):
         found = {}
         for query in queries[:3]:
             for row in self.search(query, limit_per_query, project_only=project_only):
@@ -206,7 +210,6 @@ class HHClient:
                     found[str(row['id'])] = row
             if self.pause:
                 time.sleep(self.pause)
-        result = []
         for row in list(found.values())[:max_details]:
             try:
                 detail = self.details(str(row['id']))
@@ -215,7 +218,6 @@ class HHClient:
                 if error.status == 404:
                     continue
                 raise
-            result.append(detail)
+            yield detail
             if self.pause:
                 time.sleep(self.pause)
-        return result

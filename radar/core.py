@@ -132,6 +132,7 @@ def normalize_vacancy(data: dict[str, Any], *, demo: bool = False, source: str =
         'employer': plain_text(str(employer)), 'description': description,
         'url': str(data.get('alternate_url') or data.get('url') or ''),
         'published_at': str(data.get('published_at') or ''),
+        'deadline': plain_text(str(data.get('deadline') or ''))[:200],
         'salary_from': salary.get('from'), 'salary_to': salary.get('to'),
         'currency': salary.get('currency') or '',
         'employment': employment, 'schedule': schedule,

@@ -16,6 +16,12 @@ STATUSES = {
 }
 STAGES = ('analyze', 'enrich', 'draft', 'classify')
 PIPELINE_VERSION = 'v0.4.1'
+PUBLICATION_FIELDS = ('source', 'external_id', 'title', 'description', 'description_excerpt',
+                      'url', 'employer', 'employer_id', 'published_at', 'deadline',
+                      'salary_from', 'salary_to', 'currency', 'employment', 'schedule', 'project_type')
+
+def publication(row):
+    return {field: row.get(field) for field in PUBLICATION_FIELDS}
 
 def utcnow():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
@@ -51,7 +57,8 @@ def setup(con):
             ('content_revision', 'INTEGER NOT NULL DEFAULT 0'),
             ('pipeline_state', "TEXT NOT NULL DEFAULT 'unprocessed'"),
             ('draft_text', "TEXT NOT NULL DEFAULT ''"),
-            ('task_type', "TEXT NOT NULL DEFAULT ''"), ('verified_configs', 'TEXT')):
+            ('task_type', "TEXT NOT NULL DEFAULT ''"), ('verified_configs', 'TEXT'),
+            ('deadline', "TEXT NOT NULL DEFAULT ''")):
         if field not in columns:
             con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
     con.execute('''CREATE TABLE IF NOT EXISTS lead_events (
@@ -74,6 +81,16 @@ def setup(con):
         UNIQUE(lead_id, stage, version_key)
     )''')
     con.execute('CREATE INDEX IF NOT EXISTS idx_jobs_queue ON processing_jobs(status,id)')
+    con.execute('''CREATE TABLE IF NOT EXISTS publication_versions (
+        id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+        payload TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )''')
+    con.execute('CREATE INDEX IF NOT EXISTS idx_publication_versions ON publication_versions(lead_id,id DESC)')
+    con.execute('''CREATE TABLE IF NOT EXISTS analysis_history (
+        id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+        version_key TEXT NOT NULL, model TEXT NOT NULL, result TEXT NOT NULL,
+        recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )''')
     # Recover rows created by previous versions. Uses provisional distinct identities when no employer ID.
     for row in con.execute("SELECT id,source,external_id,employer,employer_id,content_hash FROM leads WHERE organization_id IS NULL OR content_hash='' ").fetchall():
         lead = dict(row)

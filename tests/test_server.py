@@ -290,16 +290,16 @@ class ServerTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / 'progress.sqlite3')
-            queue_pipeline = store.queue_pipeline
+            upsert = store.upsert
 
-            def notify_after_queue(lead_id):
-                result = queue_pipeline(lead_id)
+            def notify_after_queue(*args, **kwargs):
+                result = upsert(*args, **kwargs)
                 queued.set()
                 return result
 
             with patch('radar.sources.collect', side_effect=collect), \
                  patch('main.cloud_configuration', return_value=(None, '')), \
-                 patch.object(store, 'queue_pipeline', side_effect=notify_after_queue), \
+                 patch.object(store, 'upsert', side_effect=notify_after_queue), \
                  ThreadPoolExecutor(max_workers=1) as pool:
                 scan = pool.submit(search_sources, store, {'sources': ['fl', '1clancer'], 'auto_pipeline': True})
                 try:

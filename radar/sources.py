@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+from itertools import islice
 import json
 import math
 import os
@@ -171,7 +172,7 @@ def collect_yellowhub(options):
     key = os.getenv('YELLOWHUB_API_KEY', '').strip()
     if not key:
         raise SourceError('YellowHub: укажите YELLOWHUB_API_KEY в .env.')
-    leads = {}
+    seen = set()
     for offset in (0, 100, 200):
         data = read_json('yellowhub', 'https://yellowhub.ru/api/v1/tasks', {'limit': 100, 'offset': offset},
                          credentials={'Authorization': f'Bearer {key}'})
@@ -183,17 +184,19 @@ def collect_yellowhub(options):
                 continue
             if not options.match(f"1С {title} {plain_text(description)} {row.get('config_type') or ''}"):
                 continue
-            leads.setdefault(code, normalize_vacancy({
+            if code in seen:
+                continue
+            seen.add(code)
+            yield normalize_vacancy({
                 'id': code, 'name': title, 'description': description,
                 'alternate_url': f'https://yellowhub.ru/orders/{code}/',
                 'published_at': row.get('published_at') or row.get('created_at'),
                 'employment_form': {'id': 'PROJECT', 'name': 'Фриланс-заказ'},
-                'salary': fixed_budget(row.get('price'), 'RUB'),
-            }, source='yellowhub'))
+                'salary': fixed_budget(row.get('price'), 'RUB'), 'deadline': row.get('deadline'),
+            }, source='yellowhub')
         total = data.get('total')
         if len(data['results']) < 100 or (isinstance(total, int) and offset + 100 >= total):
             break
-    return list(leads.values())
 
 
 def collect_openradar(options):
@@ -230,7 +233,7 @@ def collect_openradar(options):
 def collect_hunt(match):
     token = os.getenv('FREELANCEHUNT_API_TOKEN', '').strip()
     credentials = {'Authorization': f'Bearer {token}'} if token else None
-    leads = {}
+    seen = set()
     for page in range(1, 6):
         data = read_json('freelancehunt', HUNT_URL, {'page[number]': page},
                          headers={'Accept-Language': 'ru'}, credentials=credentials)
@@ -246,23 +249,25 @@ def collect_hunt(match):
             amount = budget.get('amount')
             employer = props.get('employer') or {}
             link = public_link(((row.get('links') or {}).get('self') or {}).get('web'), 'freelancehunt.com')
-            leads.setdefault(str(row['id']), normalize_vacancy({
+            if str(row['id']) in seen:
+                continue
+            seen.add(str(row['id']))
+            yield normalize_vacancy({
                 'id': row['id'], 'name': title, 'description': description, 'alternate_url': link,
                 'published_at': props.get('published_at'),
                 'employer': {'id': employer.get('id'), 'name': employer.get('login') or ''},
                 'employment_form': {'id': 'PROJECT', 'name': 'Фриланс-заказ'},
                 'salary': {'from': amount, 'to': amount, 'currency': budget.get('currency')},
-            }, source='freelancehunt'))
+            }, source='freelancehunt')
         if not (data.get('links') or {}).get('next'):
             break
-    return list(leads.values())
 
 
 def collect_superjob(required, match):
     key = os.getenv('SUPERJOB_APP_KEY', '').strip()
     if not key:
         raise SourceError('SuperJob: укажите SUPERJOB_APP_KEY в .env.')
-    leads = {}
+    seen = set()
     for work_type in SUPERJOB_TYPES:
         data = read_json('superjob', SUPERJOB_URL, {'keyword': split_terms(required)[0], 'type_of_work': work_type,
                          'count': 40, 'order_field': 'date', 'order_direction': 'desc'},
@@ -277,7 +282,10 @@ def collect_superjob(required, match):
                 continue
             stamp = row.get('date_published')
             client = row.get('client') or {}
-            leads.setdefault(str(row['id']), normalize_vacancy({
+            if str(row['id']) in seen:
+                continue
+            seen.add(str(row['id']))
+            yield normalize_vacancy({
                 'id': row['id'], 'name': title, 'description': description,
                 'alternate_url': public_link(row.get('link'), 'superjob.ru'),
                 'published_at': datetime.fromtimestamp(stamp, timezone.utc).isoformat() if stamp else '',
@@ -286,8 +294,7 @@ def collect_superjob(required, match):
                 'employment_form': dict(zip(('id', 'name'), employment)),
                 'salary': {'from': row.get('payment_from') or None, 'to': row.get('payment_to') or None,
                            'currency': row.get('currency')},
-            }, source='superjob'))
-    return sorted(leads.values(), key=lambda lead: lead['published_at'], reverse=True)
+            }, source='superjob')
 
 
 def search_inputs(data):
@@ -315,19 +322,26 @@ def search_inputs(data):
 
 
 def collect_hh(queries, limit, *, project_only=False, client_factory=None):
+    return list(iter_hh(queries, limit, project_only=project_only, client_factory=client_factory))
+
+
+def iter_hh(queries, limit, *, project_only=False, client_factory=None):
     if not client_factory and not hh_api_configured():
-        return collect_rss(queries, limit_per_query=limit, max_details=30, project_only=project_only)
+        yield from collect_rss(queries, limit_per_query=limit, max_details=30, project_only=project_only)
+        return
     client = client_factory() if client_factory else HHClient.from_environment()
     options = {'limit_per_query': limit, 'max_details': 30}
     if project_only:
         options['project_only'] = True
-    return [normalize_vacancy(raw) for raw in client.collect(queries, **options)]
+    read = getattr(client, 'iter_details', client.collect)
+    for raw in read(queries, **options):
+        yield normalize_vacancy(raw)
 
 
 def collect(source, options: SearchOptions, client_factory=None):
     if source == 'hh':
         query = build_query(options.required, options.any_words, options.excludes)
-        leads = collect_hh([query], 30, project_only=True, client_factory=client_factory)
+        leads = iter_hh([query], 30, project_only=True, client_factory=client_factory)
     elif source == 'superjob':
         leads = collect_superjob(options.required, options.match)
     elif source == 'freelancehunt':
@@ -346,16 +360,16 @@ def collect(source, options: SearchOptions, client_factory=None):
         leads = collect_openradar(options)
     else:
         raise ValueError('Неизвестная площадка')
-    return [lead for lead in leads if lead['project_type'] == PROJECT_FORMAT
+    return islice((lead for lead in leads if lead['project_type'] == PROJECT_FORMAT
             and (not options.small_only or lead['complexity'] == SMALL_PROJECT)
-            and (source in ('hh', 'superjob') or matches_budget(lead, options.minimum, options.maximum, options.currency))][:options.limit]
+            and (source in ('hh', 'superjob') or matches_budget(lead, options.minimum, options.maximum, options.currency))), options.limit)
 
 
-def collect_selected(selected, inputs, client_factory=None):
+def collect_selected(selected, inputs, client_factory=None, consume=list):
     """Yield each collector's result immediately, in completion order."""
     def run(source):
         try:
-            return source, collect(source, inputs, client_factory), ''
+            return source, consume(collect(source, inputs, client_factory)), ''
         except (SourceError, HHError, RSSError, ValueError) as error:
             return source, [], str(error)
         except (TypeError, AttributeError, OverflowError):

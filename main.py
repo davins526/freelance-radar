@@ -50,11 +50,9 @@ def save_scan(store, leads, auto_pipeline=False):
     result = {'scanned': 0, 'added': 0, 'updated': 0, 'existing': 0}
     classify = bool(cloud_configuration()[1])
     for lead in leads:
-        lead_id, outcome = store.upsert(lead, classify=classify)
+        _, outcome = store.upsert(lead, classify=classify, auto_pipeline=auto_pipeline)
         result['scanned'] += 1
         result[outcome] += 1
-        if auto_pipeline:
-            store.queue_pipeline(lead_id)
     return result
 
 
@@ -66,12 +64,14 @@ def search_sources(store, data, client_factory=None):
     inputs = sources.search_inputs(data)
     selected = list(dict.fromkeys(selected))
     results = {}
-    for source, leads, error in sources.collect_selected(selected, inputs, client_factory):
+    def consume(leads):
+        return save_scan(store, leads, data.get('auto_pipeline') is True)
+    for source, counts, error in sources.collect_selected(selected, inputs, client_factory, consume):
         status = {'source': source}
         if error:
             status['error'] = error
         else:
-            status.update(save_scan(store, leads, data.get('auto_pipeline') is True))
+            status.update(counts)
         results[source] = status
     return {'items': [results[source] for source in selected]}
 
@@ -164,6 +164,9 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
             if m := re.fullmatch(r'/api/v1/leads/(\d+)/history',path):
                 lead=store.get(int(m.group(1)))
                 return self.respond({'items':store.history(lead['id'])} if lead else {'error':'Лид не найден'},200 if lead else 404)
+            if m := re.fullmatch(r'/api/v1/leads/(\d+)/versions',path):
+                lead_id = int(m.group(1))
+                return self.respond(store.versions(lead_id)) if store.get(lead_id) else self.respond({'error':'Лид не найден'},404)
             if m := re.fullmatch(r'/api/v1/leads/(\d+)',path):
                 lead=store.get(int(m.group(1)))
                 return self.respond(lead if lead else {'error':'Лид не найден'},200 if lead else 404)
@@ -428,7 +431,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
                     limit = int(data.get('limit', 12))
                     if not 1 <= limit <= 30:
                         raise ValueError('limit должен быть от 1 до 30')
-                    leads = sources.collect_hh(terms, limit, project_only=data.get('project_only') is True,
+                    leads = sources.iter_hh(terms, limit, project_only=data.get('project_only') is True,
                                                client_factory=client_factory)
                     result = save_scan(store, leads, data.get('auto_pipeline') is True)
                     return self.respond({**result, 'query_used': terms,
@@ -486,7 +489,7 @@ def main():
             if args.scan_once:
                 query = os.getenv('RADAR_SEARCH_QUERY', '1С AND (ЖКХ OR РКБ OR БП)')
                 limit = min(30, max(1, int(os.getenv('RADAR_SEARCH_LIMIT', '10'))))
-                print('HH:', save_scan(store, sources.collect_hh([query], limit), auto_pipeline=True))
+                print('HH:', save_scan(store, sources.iter_hh([query], limit), auto_pipeline=True))
             if args.scan_fl_once:
                 match = text_matcher(os.getenv('RADAR_FL_REQUIRED', DEFAULT_FL_FILTERS['required']),
                                      os.getenv('RADAR_FL_ANY', ''), os.getenv('RADAR_FL_EXCLUDE', DEFAULT_FL_FILTERS['exclude']))

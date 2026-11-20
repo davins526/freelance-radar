@@ -86,29 +86,29 @@ class Store:
     def save(self, lead: dict[str, Any]) -> int:
         return self.upsert(lead)[0]
 
-    def upsert(self, lead: dict[str, Any], *, classify=False) -> tuple[int, str]:
+    def upsert(self, lead: dict[str, Any], *, classify=False, auto_pipeline=False) -> tuple[int, str]:
         """Upsert source+external_id, preserving business state; event only on content change."""
         if not lead.get('source') or not lead.get('external_id'):
             raise ValueError('Необходимы source и external_id')
         fields = ['source','external_id','title','employer','description','url','published_at',
                   'salary_from','salary_to','currency','employment','schedule','config_names',
                   'config_kind','project_type','complexity','score','reasons','risks',
-                  'questions','reply','demo','employer_id']
+                  'questions','reply','demo','employer_id','deadline']
         excerpt = bool(lead.get('description_excerpt'))
         values = [json.dumps(lead.get(k, []), ensure_ascii=False) if k in JSON_FIELDS
-                  else lead.get(k, '' if k == 'employer_id' else None) for k in fields]
+                   else lead.get(k, '' if k in ('employer_id','deadline') else None) for k in fields]
         fields.append('description_excerpt')
         values.append(excerpt)
         digest = crm.content_hash(lead)
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
-            prev = con.execute('SELECT id,source,external_id,content_hash,employer_id,description_excerpt FROM leads WHERE source=? AND external_id=?',
+            prev = con.execute('SELECT * FROM leads WHERE source=? AND external_id=?',
                                (lead['source'],lead['external_id'])).fetchone()
             manual = lead['external_id'].startswith('manual-')
             url = canonical_link(lead.get('url'))
             if prev is None and url and not lead.get('demo'):
                 con.create_function('canonical_link', 1, canonical_link, deterministic=True)
-                prev = con.execute('''SELECT id,source,external_id,content_hash,employer_id,description_excerpt
+                prev = con.execute('''SELECT *
                     FROM leads WHERE demo=0 AND url<>'' AND canonical_link(url)=?
                     AND (? OR source='openradar' OR external_id LIKE 'manual-%')
                     ORDER BY (source='openradar' OR external_id LIKE 'manual-%'),id LIMIT 1''',
@@ -117,12 +117,16 @@ class Store:
                 con.execute('UPDATE leads SET last_seen=CURRENT_TIMESTAMP WHERE id=?', (prev['id'],))
                 if classify:
                     self._queue_classification(con, prev['id'])
+                if auto_pipeline:
+                    self._queue_pipeline(con, prev['id'])
                 return int(prev['id']), 'existing'
             same_identity = prev is None or (prev['source'], prev['external_id']) == (lead['source'], lead['external_id'])
             if not same_identity and (manual or lead['source'] == 'openradar'):
                 con.execute('UPDATE leads SET last_seen=CURRENT_TIMESTAMP WHERE id=?', (prev['id'],))
                 if classify:
                     self._queue_classification(con, prev['id'])
+                if auto_pipeline:
+                    self._queue_pipeline(con, prev['id'])
                 return int(prev['id']), 'existing'
             org_id = crm.get_or_create_org(con, lead)
             if prev is None:
@@ -134,24 +138,60 @@ class Store:
                 outcome = 'added'
             else:
                 lead_id = int(prev['id'])
-                changed = (not same_identity or prev['content_hash'] != digest or prev['employer_id'] != (lead.get('employer_id') or '')
-                           or bool(prev['description_excerpt']) != excerpt)
+                technical = (not same_identity or prev['content_hash'] != digest
+                             or any(prev[k] != (lead.get(k) or '') for k in ('employer_id','employer','employment','schedule'))
+                             or bool(prev['description_excerpt']) != excerpt)
+                old = crm.publication(dict(prev))
+                if not con.execute('SELECT 1 FROM publication_versions WHERE lead_id=? LIMIT 1', (lead_id,)).fetchone():
+                    self._snapshot(con, lead_id, old)
                 update_fields = [f for f in fields if f != 'reply']
                 upvalues = [values[fields.index(k)] for k in update_fields]
                 con.execute(f'''UPDATE leads SET {','.join(k+'=?' for k in update_fields)},
                              organization_id=?,content_hash=?,last_seen=CURRENT_TIMESTAMP
                              WHERE id=?''',
                              upvalues + [org_id,digest,lead_id])
-                if changed:
+                if technical:
+                    if prev['ai_analysis'] not in ('', '{}') and not con.execute(
+                        'SELECT 1 FROM analysis_history WHERE lead_id=? AND model=? AND result=?',
+                        (lead_id, prev['ai_model'], prev['ai_analysis'])).fetchone():
+                        self._archive_analysis(con, dict(prev), prev['ai_analysis'], prev['ai_model'])
                     con.execute('''UPDATE leads SET content_revision=content_revision+1,
                         pipeline_state='unprocessed', ai_analysis='{}', ai_model='', ai_updated='',
                         analysis_hash='', draft_text='', task_type='', verified_configs=NULL, reply=? WHERE id=?''', (lead['reply'],lead_id))
-                    crm.add_event(con,lead_id,'source_updated',{'old_hash':prev['content_hash'][:12],
-                                                               'new_hash':digest[:12]})
+                current = self._publication(con, lead_id)
+                changed = [key for key in old if current[key] != old[key]]
+                if changed:
+                    self._snapshot(con, lead_id, current)
+                    crm.add_event(con,lead_id,'source_updated' if technical else 'publication_metadata_updated',
+                                  {'fields':changed})
                 outcome = 'updated' if changed else 'existing'
+            if prev is None:
+                self._snapshot(con, lead_id, self._publication(con, lead_id))
             if classify:
                 self._queue_classification(con, lead_id)
+            if auto_pipeline:
+                self._queue_pipeline(con, lead_id)
         return lead_id, outcome
+
+    @staticmethod
+    def _publication(con, lead_id):
+        return crm.publication(dict(con.execute('SELECT * FROM leads WHERE id=?', (lead_id,)).fetchone()))
+
+    @staticmethod
+    def _snapshot(con, lead_id, payload):
+        con.execute('INSERT INTO publication_versions(lead_id,payload) VALUES(?,?)',
+                    (lead_id, json.dumps(payload, ensure_ascii=False)))
+
+    @staticmethod
+    def _archive_analysis(con, lead, result, model):
+        con.execute('INSERT INTO analysis_history(lead_id,version_key,model,result) VALUES(?,?,?,?)',
+                    (lead['id'], crm.version_key(lead), model, result))
+
+    def versions(self, lead_id):
+        with self.connect() as con:
+            return {table: [{**dict(row), field: json.loads(row[field])} for row in con.execute(
+                f'SELECT * FROM {table} WHERE lead_id=? ORDER BY id DESC LIMIT 100', (lead_id,))]
+                    for table, field in (('publication_versions', 'payload'), ('analysis_history', 'result'))}
 
     def list(self, search='', status='all', config='all', sort='score', only_fav=False,
              *, source='all', project_only=False, small_only=False, format_filter='', task_type='all', limit=500, offset=0):
@@ -222,9 +262,11 @@ class Store:
         current=con.execute('SELECT * FROM leads WHERE id=?',(lead_id,)).fetchone()
         if not current:
             return False
+        encoded = json.dumps(analysis,ensure_ascii=False)
+        Store._archive_analysis(con, dict(current), encoded, model)
         con.execute('''UPDATE leads SET ai_analysis=?,ai_model=?,ai_updated=CURRENT_TIMESTAMP,
                analysis_hash=? WHERE id=?''',
-               (json.dumps(analysis,ensure_ascii=False),model,current['content_hash'],lead_id))
+               (encoded,model,current['content_hash'],lead_id))
         crm.add_event(con,lead_id,'analysis_completed',{'model':model})
         return True
 
@@ -341,6 +383,10 @@ class Store:
     def queue_pipeline(self,lead_id,force=False):
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
+            return self._queue_pipeline(con, lead_id, force)
+
+    @staticmethod
+    def _queue_pipeline(con, lead_id, force=False):
             lead=con.execute('SELECT * FROM leads WHERE id=?',(lead_id,)).fetchone()
             if not lead:return None
             version=crm.version_key(dict(lead))

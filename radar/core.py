@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from typing import Any
 from .search import PROJECT_FORMAT, SMALL_PROJECT
 
+TASK_TYPES = ('development', 'consultation', 'other', 'unclear')
+
 CONFIG_PATTERNS = {
     'РКБ / ЖКХ': r'\bркб\b|расч[её]т(?:а)?\s+квартплат|жкх|жилищн[о-]?коммунальн',
     'БП': r'\bбп\b|\bбп\s*3(?:\.0)?\b|\b1\s*[сc]\s*:\s*бухгалтер|бухгалтерия\s+предприятия',

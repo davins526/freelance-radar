@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const state = {tab:'all', search:'', config:'all', source:'all', project:'0', sort:'score', items:[], current:null};
+  const state = {tab:'all', search:'', taskType:'all', config:'all', source:'all', project:'0', sort:'score', items:[], current:null};
   const sources = {fl:'FL.ru', '1clancer':'1CLancer', freelancehunt:'Freelancehunt', hh:'HeadHunter',
     superjob:'SuperJob', weblancer:'Weblancer', yellowhub:'YellowHub', openradar:'OpenRadar',
     infostart:'Инфостарт', kwork:'Kwork', freelance_ru:'Freelance.ru', contractis:'CONTRACTIS',
@@ -24,6 +24,8 @@
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtDate = value => (value && /^\d{4}-\d{2}-\d{2}/.test(value)) ? value.slice(8,10)+'.'+value.slice(5,7)+'.'+value.slice(0,4) : 'без даты';
   const statuses = {new:'Новый',ready:'Готов к работе',contacted:'Был контакт',client:'Стал клиентом',failed_interview:'Не прошёл собеседование',no_response:'Игнорирует',rejected:'Не подходит',considering:'В работе (раньше)',applied:'Отклик отправлен (раньше)'};
+  const taskTypes = {development:'Разработка',consultation:'Консультация',other:'Другая задача',unclear:'Нужно уточнить'};
+  let classifiedCount;
   const pipelineStatuses = {unprocessed:'Не запущено',queued:'В очереди',processing:'Выполняется',ready:'Готово',failed:'Ошибка — этап можно повторить в очереди'};
   const jobStatuses = {queued:'В очереди',running:'Выполняется',completed:'Готово',failed:'Ошибка',skipped_stale:'Пропущен: объявление обновилось'};
   const badge = cfg => `<span class="chip ${cfg === 'РКБ / ЖКХ' ? 'chip-jkh' : cfg === 'БП' ? 'chip-bp' : ''}">${escapeHtml(cfg)}</span>`;
@@ -93,7 +95,7 @@
     let scoreClass = item.score>=60?'':item.score>=40?'score-mid':'score-low';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
-      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span></span></span>
+      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${item.task_type ? `<span class="chip task-chip">${escapeHtml(taskTypes[item.task_type])}</span>` : ''}</span></span>
       <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}">${item.score}<span class="score-max">/100</span></span></span>
       <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
@@ -101,12 +103,13 @@
     if (state.tab === 'chat') return;
     const request = ++refreshId;
     const q = new URLSearchParams({q:state.search, status:state.tab, config:state.config, source:state.source,
-      project:state.project, sort:state.sort, limit:pageSize, offset:append?state.items.length:0});
+      project:state.project, task_type:state.taskType, sort:state.sort, limit:pageSize, offset:append?state.items.length:0});
     const more = $('load-more');
     more.disabled = true;
     try {
       const [leads, stats] = await Promise.all([getJson('/api/leads?'+q), getJson('/api/stats')]);
       if (request !== refreshId) return;
+      classifiedCount = stats.classified;
       state.items=append ? state.items.concat(leads.items) : leads.items;
       $('stat-total').textContent=stats.total;
       $('stat-promising').textContent=stats.promising;
@@ -164,8 +167,10 @@
       const preview = description.replace(/\s+/g,' ').slice(0,320).replace(/\s+\S*$/, '');
       const longDescription = description.length > 420 || description.split('\n').length > 6;
       const facts = [
+        ['Тип задачи',taskTypes[item.task_type]],
         ['Заказчик',item.employer],
-        ['Конфигурация',(item.config_names || []).join(', ')],
+        [item.classification_verified ? 'Теги проверены ИИ' : 'Предварительные теги',
+          (item.config_names || []).join(', ') || (item.classification_verified ? 'Без тегов' : '')],
         ['Тип конфигурации',item.config_kind !== 'Не определено' && item.config_kind],
         ['Формат',item.employment || (item.project_type !== 'Не подтверждено' && item.project_type)],
         ['Объём',item.complexity],
@@ -367,11 +372,22 @@
     } catch(e){toast(e.message,true)}
   }
   async function openJobs(){
-    showDialog('ОБРАБОТКА','Очередь задач',`<button id="refresh-jobs" class="btn btn-secondary">Обновить очередь</button><div id="jobs-list">Загружаем…</div>`);
+    showDialog('ОБРАБОТКА','Очередь задач',`<button id="refresh-jobs" class="btn btn-secondary">Обновить очередь</button> <button id="classify-existing" class="btn btn-secondary">Классифицировать имеющиеся лиды</button><div id="jobs-list">Загружаем…</div>`);
     $('refresh-jobs').addEventListener('click',()=>{openJobs();refresh()});
+    $('classify-existing').addEventListener('click', async event=>{
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const result = await postJson('/api/v1/classification/queue');
+        toast(result.queued ? `Добавлено в очередь классификации: ${result.queued}` : 'Новых лидов для очереди нет');
+        await refresh();
+        if (button.isConnected) await openJobs();
+      } catch (error) {toast(error.message,true)}
+      finally {button.disabled = false}
+    });
     const list=$('jobs-list');
     try {const result=await getJson('/api/v1/jobs');
-      list.innerHTML=result.items.length?result.items.map(job=>`<div class="crm-panel"><div class="crm-top"><h3>Лид #${job.lead_id} · ${escapeHtml(job.stage)}</h3><span class="crm-status-pill">${escapeHtml(jobStatuses[job.status]||job.status)}</span></div>
+      list.innerHTML=result.items.length?result.items.map(job=>`<div class="crm-panel"><div class="crm-top"><h3>Лид #${job.lead_id} · ${escapeHtml(job.stage === 'classify' ? 'Классификация' : job.stage)}</h3><span class="crm-status-pill">${escapeHtml(jobStatuses[job.status]||job.status)}</span></div>
         <p class="crm-muted">Попытки: ${job.attempts} · ${escapeHtml(job.created_at)}</p>${job.error?`<p class="insight risk">${escapeHtml(job.error)}</p>`:''}
         ${job.status==='failed'?`<button class="btn btn-secondary retry-job" data-id="${job.id}">Повторить этап</button>`:''}</div>`).join(''):'<p class="crm-muted">Очередь пуста. Запусти обработку из карточки лида.</p>';
       list.querySelectorAll('.retry-job').forEach(button=>button.addEventListener('click',async()=>{
@@ -535,6 +551,7 @@
   }
   let searchTimer;
   $('query').addEventListener('input',e=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{state.search=e.target.value;refresh()},230)});
+  $('task-type-filter').addEventListener('change',e=>{state.taskType=e.target.value;refresh()});
   $('config-filter').addEventListener('change',e=>{state.config=e.target.value;refresh()});
   const sourceFilter = $('source-filter');
   for (const [id, name] of Object.entries(sources)) sourceFilter.add(new Option(name, id), sourceFilter.options.length-1);
@@ -650,6 +667,7 @@
 
   function chatOrderCard(item) {
     const href = safeUrl(item.url);
+    const task = taskTypes[item.task_type];
     const platform = (item.source === 'openradar' && orderHost(href)) || sources[item.source] || item.source || 'Не указана';
     const title = item.title.replace(titlePrice, '').trim() || item.title;
     const budget = salaryAmount(item);
@@ -659,6 +677,7 @@
     card.className = 'chat-card';
     card.innerHTML = `
       <header class="chat-card-head"><h3>${escapeHtml(title)}</h3><span class="chat-platform" title="Площадка">${escapeHtml(platform)}</span></header>
+      ${task ? `<span class="chip task-chip">${escapeHtml(task)}</span>` : ''}
       <dl class="chat-card-fields">
         <div><dt>Бюджет</dt><dd class="chat-budget">${escapeHtml(budget || 'Не указан')}</dd></div>
         <div><dt>Оценка Radar</dt><dd class="chat-score">${scoreMarkup(item.score)}</dd></div>
@@ -757,4 +776,15 @@
     if(s.enabled) label.title=`Анализ · ${s.model}\nКонсультация · ${s.consult_model}`;
   }).catch(()=>{$('ai-state').textContent='Режим анализа не определён';});
   refresh();
+  setInterval(async()=>{
+    if (document.hidden || state.tab === 'chat' || !$('overlay').classList.contains('hidden')) return;
+    const request = refreshId;
+    try {
+      const stats = await getJson('/api/stats');
+      if (request === refreshId && state.tab !== 'chat') {
+        $('queue-count').textContent = `Очередь: ${stats.queued_jobs ?? 0}`;
+        if (stats.classified !== classifiedCount && state.items.length <= pageSize) await refresh();
+      }
+    } catch { /* The next refresh will retry when the server is available. */ }
+  }, 6000);
 })();

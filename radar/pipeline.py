@@ -35,7 +35,10 @@ def process_one(store, ai_factory=None, hh_factory=None):
             outcome['status']=store.finish_job(job,False)
             return outcome
         use_cloud = not telegram_lead(lead) and bool(cloud_configuration()[1])
-        if job['stage']=='analyze':
+        if job['stage']=='classify':
+            ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment('analysis')
+            result = ai.classify(lead)
+        elif job['stage']=='analyze':
             if ai_factory or use_cloud:
                 ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment('analysis')
                 analysis=ai.analyze(lead)

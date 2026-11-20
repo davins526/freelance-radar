@@ -165,7 +165,7 @@ h1, h2, h3, p { margin: 0; }
 .export-menu { position: absolute; z-index: 2; top: calc(100% + 6px); right: 0; min-width: 136px; padding: 5px; border: 1px solid var(--control); border-radius: 10px; background: #1c1c1c; box-shadow: 0 10px 26px #000a; }
 .export-menu a { display: block; border-radius: 6px; padding: 7px 9px; font-size: 13px; }
 .export-menu a:hover { background: #303030; }
-.filter-panel { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, auto); gap: 8px; margin-bottom: 12px; }
+.filter-panel { display: grid; grid-template-columns: minmax(0, 1fr) repeat(5, minmax(0, auto)); gap: 8px; margin-bottom: 12px; }
 .searchbox, .filter-panel select, .input-field, .select-status, .reply-field { min-width: 0; min-height: 43px; border: 1px solid var(--control); border-radius: 8px; background: #141414; }
 .searchbox { display: flex; align-items: center; gap: 10px; padding-inline: 12px; color: var(--muted); }
 .searchbox svg { flex: none; }
@@ -377,3 +377,5 @@ h1, h2, h3, p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+.task-chip { border-color: #747474; color: var(--ink); font-weight: 650; align-self: start; }

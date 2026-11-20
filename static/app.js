@@ -94,11 +94,12 @@
   }
   function rowHtml(item) {
     const conf = (item.config_names || []).slice(0,2).map(badge).join('') || '<span class="muted-text">—</span>';
-    let scoreClass = item.score>=60?'':item.score>=40?'score-mid':'score-low';
+    const score = item.commercial?.attractiveness ?? (item.route ? null : item.score);
+    let scoreClass = score>=60?'':score>=40?'score-mid':'score-low';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
       <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${item.task_type ? `<span class="chip task-chip">${escapeHtml(taskTypes[item.task_type])}</span>` : ''}</span></span>
-      <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}">${item.score}<span class="score-max">/100</span></span></span>
+      <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}">${Number.isFinite(score) ? `${score}<span class="score-max">/100</span>` : '—'}</span></span>
       <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
   async function refresh(append=false) {
@@ -120,6 +121,7 @@
       $('nav-total').textContent=stats.total;
       $('nav-promising').textContent=stats.promising;
       $('queue-count').textContent=`Очередь: ${stats.queued_jobs ?? 0}`;
+      $('commercial-stats').textContent = runtime.mvp ? `Уникальные: ${stats.unique_leads} · REVIEW: ${stats.decisions?.REVIEW || 0} · REJECT: ${stats.decisions?.REJECT || 0} · Досье: ${stats.dossiers} · Заказы за 7 дней: ${stats.outcomes?.events?.won?.leads || 0}` : '';
       $('results-count').textContent=`(${state.items.length}${leads.has_more ? '+' : ''})`;
       $('demo-indicator').textContent=stats.demo ? `${stats.demo} демонстрационных объявлений — не реальные заказы` : '';
       const rows = leads.items.map(rowHtml).join('');
@@ -212,6 +214,7 @@
           <div><dt>Себестоимость</dt><dd>${range(commercial.cost_rub,'₽')}${commercial.hourly_cost_rub ? ' · ставка '+Number(commercial.hourly_cost_rub)+' ₽/ч' : ''}</dd></div><div><dt>Потенциальная прибыль</dt><dd>${range(commercial.profit_rub,'₽')}</dd></div>
           <div><dt>Рекомендация</dt><dd>${escapeHtml(({respond:'Откликнуться',review:'Уточнить',decline:'Не откликаться'})[deep.recommendation] || 'Проверить вручную')}</dd></div><div><dt>Конфигурация, версия платформы</dt><dd>${escapeHtml([deep.configuration,deep.platform_version].filter(x=>x && x!=='unknown').join(' · ') || 'Неизвестны')}</dd></div></dl>
           <details class="lead-disclosure"><summary>Из чего сложилась оценка</summary><ul>${Object.entries(commercial.factors || {}).map(([k,v])=>`<li>${escapeHtml(rubric[k] || k)}: ${v.value ?? 'нет данных'} (вес ${v.weight}%)</li>`).join('')}</ul></details>` : ''}
+          ${runtime.mvp && !item.demo ? `<label>Решение команды <select id="review-route" aria-label="Решение команды">${[['','По автоматической оценке'],['KEEP','Оставить'],['REVIEW','Нужна проверка'],['REJECT','Отклонить']].map(([key,label])=>`<option value="${key}" ${key===item.manual_route?'selected':''}>${label}</option>`).join('')}</select></label>` : ''}
           ${findings('Направления',commercial.opportunities)}${findings('Факты (цитаты)',deep.facts)}${findings('Предположения',deep.assumptions)}${findings('Неизвестные сведения',deep.unknowns)}${findings('Навыки',deep.required_skills)}
           ${hasAI ? `<div class="lead-verdict"><strong>${escapeHtml(ai.fit || 'Оценка')}</strong><p>${escapeHtml(ai.summary)}</p>${ai.fit_reason ? `<p>${escapeHtml(ai.fit_reason)}</p>` : ''}</div>` : ''}
           ${findings('Что уточнить',deep.questions,ai.questions,item.questions)}
@@ -304,7 +307,8 @@
             <div><label class="fieldlabel">Выручка, ₽</label><input id="org-revenue" type="number" min="0" class="input-field" value="${org.revenue??''}" placeholder="Неизвестно"></div>
             <div><label class="fieldlabel">Отчётный год</label><input id="org-year" type="number" min="2000" max="2100" class="input-field" value="${org.revenue_year??''}" placeholder="2025"></div>
             <div class="wide"><label class="fieldlabel">Ссылка на источник</label><input id="org-source" class="input-field" value="${escapeHtml(org.source_url||'')}" placeholder="https://..." maxlength="1500"></div>
-            </div><p class="crm-help">Данные вводятся только по проверенному источнику. HH не предоставляет гарантированную выручку или ИНН.</p><button type="submit" class="btn btn-secondary">Сохранить компанию</button></form>`;
+            </div><p class="crm-help">Данные вводятся только по проверенному источнику. HH не предоставляет гарантированную выручку или ИНН.</p><button type="submit" class="btn btn-secondary">Сохранить компанию</button></form>
+            ${org.facts?.length ? `<ul>${org.facts.map(f=>`<li>${escapeHtml(f.field)}: ${escapeHtml(f.value)} · ${fmtDate(f.verified_at)} · ${safeUrl(f.source_url) ? `<a href="${escapeHtml(safeUrl(f.source_url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(f.verifier)}</a>` : escapeHtml(f.verifier)}</li>`).join('')}</ul>` : ''}`;
           for (const [field,value] of orgDraft) $(field).value = value;
           $('org-form').addEventListener('submit',async e=>{e.preventDefault();
             const updates={sector:$('org-sector').value.trim(),
@@ -333,6 +337,11 @@
         }catch(e){historyList.textContent='Не удалось загрузить историю';}
       }
       loadHistory();
+      $('review-route')?.addEventListener('change', async event=>{
+        const select=event.currentTarget; select.disabled=true;
+        try {await patchJson(`/api/v1/leads/${id}/qualification`,{route:select.value});if(select.isConnected)await openLead(id);await refresh();}
+        catch(e){select.value=item.manual_route || '';toast(e.message,true)} finally{select.disabled=false}
+      });
       $('generate-draft')?.addEventListener('click',async event=>{
         const button=event.currentTarget; button.disabled=true;
         try { const result=await postJson(`/api/v1/leads/${id}/draft`,{}); if(button.isConnected) $('reply-text').value=result.draft;
@@ -544,7 +553,7 @@
           for (const src of run.busy) outcomes.set(src,{source:src,error:'Сбор уже запущен'});
           while (form.isConnected) {
             result=await getJson(`/api/v1/search-runs/${run.id}`);
-            for (const item of result.items) outcomes.set(item.source,item.state==='running' || item.state==='queued' ? {...item,error:item.state==='running'?'Идёт поиск…':'В очереди…'} : item);
+            for (const item of result.items) outcomes.set(item.source,item.state==='running' || item.state==='queued' ? {...item,error:item.state==='running'?`Идёт поиск… Найдено: ${item.scanned || 0}`:'В очереди…'} : item);
             progress.textContent=summary();
             await refresh();
             if(result.done) break;
@@ -826,7 +835,7 @@
     label.textContent=s.enabled ? `Ключ ${s.provider} указан` : 'Локальный анализ';
     if(s.enabled) label.title=`Анализ · ${s.model}\nКонсультация · ${s.consult_model}`;
   }).catch(()=>{$('ai-state').textContent='Режим анализа не определён';});
-  getJson('/api/v1/runtime').then(data=>{ runtime=data; $('route-filter').classList.toggle('hidden',!runtime.mvp); }).catch(()=>{});
+  getJson('/api/v1/runtime').then(data=>{ runtime=data; $('route-filter').classList.toggle('hidden',!runtime.mvp); if(runtime.mvp) refresh(); }).catch(()=>{});
   refresh();
   const initialLead = new URLSearchParams(location.search).get('lead');
   if (/^\d{1,15}$/.test(initialLead || '')) openLead(Number(initialLead));

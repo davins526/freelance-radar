@@ -95,6 +95,28 @@ class MVPTests(unittest.TestCase):
             self.assertEqual(process_one(self.store)['status'], 'failed')
         self.assertEqual(self.store.get(lead_id)['route'], 'REVIEW')
 
+    def test_local_rule_only_rejects_clear_roles_and_preserves_source(self):
+        raw = {'id':'courier','name':'Курьер на автомобиле','description':'Доставка еды'}
+        obvious, _ = self.store.upsert(normalize_vacancy(raw), auto_pipeline=True)
+        ambiguous, _ = self.store.upsert(normalize_vacancy(dict(raw,id='ambiguous',description='Настроить интеграцию с 1С')), auto_pipeline=True)
+        self.assertEqual(len(process_batch(self.store)), 2)
+        self.assertEqual([row['id'] for row in self.store.list(route='REJECT')], [obvious])
+        self.assertEqual(self.store.get(ambiguous)['route'], 'REVIEW')
+        self.assertEqual(self.store.versions(obvious)['publication_versions'][0]['payload']['title'], raw['name'])
+
+    def test_manual_route_survives_qualification_and_can_be_reset(self):
+        lead_id, _ = self.store.upsert(self.publication, auto_pipeline=True)
+        self.assertTrue(self.store.review_route(lead_id, 'REJECT'))
+        with patch('radar.qualification.urlopen',return_value=io.BytesIO(json.dumps(decisions()).encode())):
+            self.assertEqual(process_one(self.store)['status'], 'completed')
+        lead = self.store.get(lead_id)
+        self.assertEqual((lead['route'], lead['automatic_route'], lead['pipeline_state']), ('REJECT','KEEP','rejected'))
+        self.assertEqual(self.store.list(route='feed'), [])
+        self.assertIsNone(self.store.claim_next())
+        self.assertTrue(self.store.review_route(lead_id, ''))
+        self.assertEqual([row['id'] for row in self.store.list(route='KEEP')], [lead_id])
+        self.assertEqual(sum(row['type']=='qualification_reviewed' for row in self.store.history(lead_id)), 2)
+
     def test_salary_is_not_fixed_project_budget(self):
         lead = dict(self.publication, employment='Полная занятость')
         self.assertIsNone(dossier.commercial(lead)['budget']['max'])

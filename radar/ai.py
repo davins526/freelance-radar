@@ -10,7 +10,7 @@ from urllib.request import Request, urlopen
 
 from .core import CONFIG_PATTERNS, TASK_TYPES
 from .transport import NETWORK_ERRORS, network_message, ProviderError, retry_after
-from .settings import number, team_profile
+from .settings import flag, number, team_profile
 
 OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 DEFAULT_MODEL = 'openrouter/free'
@@ -57,7 +57,8 @@ def configured_model(role='analysis', *, provider=None):
     if role == 'writer':
         return os.getenv(f'{provider.prefix}_WRITER_MODEL', '').strip() or configured_model('consult', provider=provider)
     if role == 'consult':
-        return os.getenv(f'{provider.prefix}_CONSULT_MODEL', '').strip() or provider.consult_model
+        default = PLUSVIBE_PAID_MODEL if provider == PLUSVIBE and flag('RADAR_MVP_ENABLED') else provider.consult_model
+        return os.getenv(f'{provider.prefix}_CONSULT_MODEL', '').strip() or default
     return (os.getenv(f'{provider.prefix}_ANALYSIS_MODEL', '').strip()
             or os.getenv(f'{provider.prefix}_MODEL', '').strip() or provider.analysis_model)
 

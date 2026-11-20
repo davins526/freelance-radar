@@ -245,6 +245,13 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             path=urlparse(self.path).path
             try:
                 data=self.body()
+                if m := re.fullmatch(r'/api/v1/leads/(\d+)/qualification',path):
+                    lead_id = int(m.group(1))
+                    if set(data) != {'route'}:
+                        raise ValueError('Укажите route')
+                    if not store.review_route(lead_id,data['route']):
+                        return self.respond({'error':'Лид не найден'},404)
+                    return self.respond({'lead':store.get(lead_id)})
                 if m := re.fullmatch(r'/api/v1/leads/(\d+)',path):
                     lead_id=int(m.group(1))
                     if not data or set(data)-{'status','favorite'}:
@@ -355,6 +362,8 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     job=store.retry_job(int(m.group(1)))
                     return self.respond({'job':job} if job else {'error':'Задача не найдена'},200 if job else 404)
                 if path == '/api/v1/classification/queue':
+                    if flag('RADAR_MVP_ENABLED'):
+                        raise ValueError('В режиме MVP запустите квалификацию из нужной карточки.')
                     if not cloud_configuration()[1]:
                         raise ValueError('Для классификации укажите ключ ИИ в .env.')
                     return self.respond({'queued':store.queue_existing_classifications()},202)

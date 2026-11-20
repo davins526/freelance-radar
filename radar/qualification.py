@@ -1,16 +1,29 @@
 """TypeSafe decisions via the documented PlusVibe endpoint; routing stays in Python."""
 import json
 import math
+import re
 import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .settings import number
 from .transport import ProviderError, retry_after
+from .core import ONE_C_RE
 
 MODEL = 'typesafe/jev-1.14'
 URL = 'https://plusvibeapi.ru/v1/decisions'
 VERSION = 'jev-radar/1'
+UNRELATED_ROLE = re.compile(r'^\s*(?:бариста|курьер|водитель|мерчандайзер)(?:\s|[()/,:—-]|$)', re.I)
+
+
+def rule_rejection(lead):
+    """Filter only explicit non-team job roles, not missing information or uncertain projects."""
+    if (lead['source'] in ('hh','superjob') and not lead.get('description_excerpt')
+            and lead.get('project_type') != 'Проект / частичная' and UNRELATED_ROLE.match(lead['title'])
+            and not ONE_C_RE.search(lead['title'] + ' ' + lead['description'])
+            and not lead.get('config_names')):
+        return 'Явно нерелевантная вакансия вне специализации 1С (локальное правило)'
+    return None
 
 
 def noul(text):

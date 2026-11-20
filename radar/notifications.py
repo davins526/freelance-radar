@@ -1,5 +1,4 @@
 """Opt-in Telegram notices; never resend a delivery with an ambiguous outcome."""
-from datetime import datetime, timezone
 import json
 import os
 import re
@@ -20,7 +19,7 @@ def step(store, opener=None):
     with store.connect() as con:
         con.execute('BEGIN IMMEDIATE')
         con.execute("UPDATE notices SET state='unknown' WHERE state='sending' AND started_at<datetime('now','-5 minutes')")
-        rows = con.execute('''SELECT l.* FROM leads l WHERE l.route='KEEP' AND l.pipeline_state='ready' AND l.demo=0
+        rows = con.execute('''SELECT l.* FROM leads l WHERE COALESCE(NULLIF(l.manual_route,''),l.route)='KEEP' AND l.pipeline_state='ready' AND l.demo=0
             AND l.first_seen>=datetime('now','-1 day') AND l.source IN ('''+','.join('?' for _ in allowed)+''')
             AND NOT EXISTS (SELECT 1 FROM notices n WHERE n.lead_id=l.id AND n.kind='lead')
             AND NOT EXISTS (SELECT 1 FROM lead_identity i WHERE i.lead_id=l.id AND i.master_id<>i.lead_id)

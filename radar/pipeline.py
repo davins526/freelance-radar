@@ -35,6 +35,8 @@ def cached(store, lead, stage, model, version, state, call):
 
 
 def qualify(store, lead, factory):
+    if reason := jev.rule_rejection(lead):
+        return {'route':'REJECT', 'reason':reason, 'analyze':False}
     _, key = cloud_configuration()
     if factory or (cloud_allowed(lead) and flag('RADAR_JEV_ENABLED')):
         model = os.getenv('RADAR_JEV_MODEL') or jev.MODEL

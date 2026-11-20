@@ -60,7 +60,7 @@ def setup(con):
             ('task_type', "TEXT NOT NULL DEFAULT ''"), ('verified_configs', 'TEXT'),
             ('deadline', "TEXT NOT NULL DEFAULT ''"), ('qualification', "TEXT NOT NULL DEFAULT '{}'"),
             ('route', "TEXT NOT NULL DEFAULT ''"), ('dossier', "TEXT NOT NULL DEFAULT '{}'"),
-            ('commercial_rank', 'INTEGER')):
+            ('commercial_rank', 'INTEGER'), ('manual_route', "TEXT NOT NULL DEFAULT ''")):
         if field not in columns:
             con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
     con.execute('''CREATE TABLE IF NOT EXISTS lead_events (

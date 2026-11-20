@@ -14,7 +14,7 @@ STATUSES = {
     # Backwards compatibility with 0.2/0.3.
     'considering': 'В работе (старый статус)', 'applied': 'Отклик отправлен (старый статус)',
 }
-STAGES = ('analyze', 'enrich', 'draft')
+STAGES = ('analyze', 'enrich', 'draft', 'classify')
 PIPELINE_VERSION = 'v0.4.1'
 
 def utcnow():
@@ -50,7 +50,8 @@ def setup(con):
             ('content_hash', "TEXT NOT NULL DEFAULT ''"), ('analysis_hash', "TEXT NOT NULL DEFAULT ''"),
             ('content_revision', 'INTEGER NOT NULL DEFAULT 0'),
             ('pipeline_state', "TEXT NOT NULL DEFAULT 'unprocessed'"),
-            ('draft_text', "TEXT NOT NULL DEFAULT ''")):
+            ('draft_text', "TEXT NOT NULL DEFAULT ''"),
+            ('task_type', "TEXT NOT NULL DEFAULT ''"), ('verified_configs', 'TEXT')):
         if field not in columns:
             con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
     con.execute('''CREATE TABLE IF NOT EXISTS lead_events (

@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from radar.core import normalize_vacancy
+from radar.core import normalize_vacancy, TASK_TYPES
 from radar.ai import AIError, CloudAnalyzer, cloud_configuration, configured_model
 from radar.demo import seed
 from radar import fl
@@ -48,8 +48,9 @@ def load_env(path: Path):
 
 def save_scan(store, leads, auto_pipeline=False):
     result = {'scanned': 0, 'added': 0, 'updated': 0, 'existing': 0}
+    classify = bool(cloud_configuration()[1])
     for lead in leads:
-        lead_id, outcome = store.upsert(lead)
+        lead_id, outcome = store.upsert(lead, classify=classify)
         result['scanned'] += 1
         result[outcome] += 1
         if auto_pipeline:
@@ -176,11 +177,14 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
                 except ValueError:
                     return self.respond({'error': 'Укажите limit от 1 до 500 и неотрицательный offset'}, 400)
                 project = q.get('project', ['0'])[0]
+                task_type = q.get('task_type', ['all'])[0]
+                if task_type not in (*TASK_TYPES, 'all', 'pending'):
+                    return self.respond({'error':'Неизвестный тип задачи'},400)
                 rows = store.list(
                     search=q.get('q', [''])[0], status=q.get('status', ['all'])[0],
                     config=q.get('config', ['all'])[0], sort=q.get('sort', ['score'])[0],
                     only_fav=q.get('fav', ['0'])[0] == '1', source=q.get('source', ['all'])[0],
-                    project_only=project == '1', small_only=project == 'small', format_filter=project,
+                    project_only=project == '1', small_only=project == 'small', format_filter=project, task_type=task_type,
                     limit=limit + 1, offset=offset)
                 return self.respond({'items': rows[:limit], 'has_more': len(rows) > limit})
             if m := re.fullmatch(r'/api/leads/(\d+)', path):
@@ -193,7 +197,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
             if path == '/api/export.csv':
                 rows = store.list(sort='newest', limit=None)
                 f = io.StringIO(newline='')
-                cols = ['id', 'source', 'demo', 'title', 'employer', 'url', 'published_at', 'score', 'config_names',
+                cols = ['id', 'source', 'demo', 'title', 'employer', 'url', 'published_at', 'score', 'task_type', 'config_names',
                         'config_kind', 'project_type', 'complexity', 'status', 'favorite', 'salary_from', 'salary_to', 'currency', 'risks']
                 w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore', delimiter=';')
                 w.writeheader()
@@ -255,7 +259,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
                         raise ValueError('Некорректная история чата')
                     leads = [
                         {'id':lead['id'], 'title':lead['title'], 'source':lead['source'],
-                         'score':lead['score'], 'status':lead['status'], 'url':lead['url'],
+                         'score':lead['score'], 'task_type':lead['task_type'], 'configs':lead['config_names'], 'status':lead['status'], 'url':lead['url'],
                          'description':lead['description'][:240], 'employment':lead['employment'],
                          'salary_from':lead['salary_from'], 'salary_to':lead['salary_to'], 'currency':lead['currency']}
                         for lead in store.list(sort='score',limit=100)
@@ -294,23 +298,38 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
                             cards.setdefault(item['id'], {**by_id[item['id']],
                                                          'reason':reason[:350] if isinstance(reason,str) else ''})
                     # Older model responses put each recommended lead in a numbered Markdown item.
-                    if not reply:
-                        entries = re.split(r'(?m)^\s*(?:\*\*)?\d+[.)]\s+', response)
+                    if not cards:
+                        raw = reply.get('answer', response)
+                        raw = raw if isinstance(raw, str) else ''
+                        entries = re.split(r'(?m)^\s*(?:\*\*)?\d+[.)]\s+', raw)
                         for entry in entries[1:]:
                             match = re.match(r'(?:\*\*)?id\s*[:#]?\s*(\d+)\b', entry, re.I)
-                            if not match or int(match[1]) not in by_id:
-                                continue
-                            lead = by_id[int(match[1])]
+                            lead = by_id.get(int(match[1])) if match else None
+                            if not lead:
+                                urls = {url.rstrip(').,*/') for url in re.findall(r'https?://[^\s<>]+', entry)}
+                                heading = entry.splitlines()[0].strip('* ').casefold() if entry.strip() else ''
+                                candidates = [row for row in leads if row['url'] and row['url'].rstrip('/') in urls]
+                                if not candidates:
+                                    candidates = [row for row in leads if row['title'] and
+                                                  (heading == row['title'].casefold() or
+                                                   heading.startswith(row['title'].casefold() + ' —'))]
+                                if len(candidates) != 1:
+                                    continue
+                                lead = candidates[0]
                             lines = entry.splitlines()[1:]
                             reason = ' '.join(line.strip() for line in lines if line.strip() and 'http' not in line)
                             cards.setdefault(lead['id'], {**lead, 'reason':reason[:350]})
-                    answer = reply.get('answer')
+                    answer = None if cards and not recommendations else reply.get('answer')
                     if not isinstance(answer, str):
                         answer = 'Подборка заказов' if cards else response
                     return self.respond({'answer':answer, 'recommendations':list(cards.values())})
                 if m := re.fullmatch(r'/api/v1/jobs/(\d+)/retry',path):
                     job=store.retry_job(int(m.group(1)))
                     return self.respond({'job':job} if job else {'error':'Задача не найдена'},200 if job else 404)
+                if path == '/api/v1/classification/queue':
+                    if not cloud_configuration()[1]:
+                        raise ValueError('Для классификации укажите ключ ИИ в .env.')
+                    return self.respond({'queued':store.queue_existing_classifications()},202)
                 if path == '/api/v1/jobs/run':
                     limit=int(data.get('limit',9))
                     if not 1<=limit<=30:raise ValueError('limit должен быть от 1 до 30')
@@ -343,7 +362,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
                         'id': external_id, 'name': title, 'description': desc, 'employment_form': employment,
                         'alternate_url': link, 'employer': {'name': str(data.get('employer') or '')[:300]},
                     }, source=source)
-                    lead_id, outcome = store.upsert(lead)
+                    lead_id, outcome = store.upsert(lead, classify=bool(cloud_configuration()[1]))
                     return self.respond({'id': lead_id, 'lead': store.get(lead_id)}, 201 if outcome == 'added' else 200)
                 if m := re.fullmatch(r'/api/leads/(\d+)/analyze', path):
                     lead_id = int(m.group(1))

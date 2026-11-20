@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const state = {tab:'all', search:'', config:'all', source:'all', project:'0', sort:'score', items:[], current:null};
+  const state = {tab:'all', search:'', taskType:'all', config:'all', source:'all', project:'0', sort:'score', items:[], current:null};
   const sources = {fl:'FL.ru', '1clancer':'1CLancer', freelancehunt:'Freelancehunt', hh:'HeadHunter',
     superjob:'SuperJob', weblancer:'Weblancer', yellowhub:'YellowHub', openradar:'OpenRadar',
     infostart:'Инфостарт', kwork:'Kwork', freelance_ru:'Freelance.ru', contractis:'CONTRACTIS',
@@ -24,6 +24,8 @@
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtDate = value => (value && /^\d{4}-\d{2}-\d{2}/.test(value)) ? value.slice(8,10)+'.'+value.slice(5,7)+'.'+value.slice(0,4) : 'без даты';
   const statuses = {new:'Новый',ready:'Готов к работе',contacted:'Был контакт',client:'Стал клиентом',failed_interview:'Не прошёл собеседование',no_response:'Игнорирует',rejected:'Не подходит',considering:'В работе (раньше)',applied:'Отклик отправлен (раньше)'};
+  const taskTypes = {development:'Разработка',consultation:'Консультация',other:'Другая задача',unclear:'Нужно уточнить'};
+  let classifiedCount;
   const pipelineStatuses = {unprocessed:'Не запущено',queued:'В очереди',processing:'Выполняется',ready:'Готово',failed:'Ошибка — этап можно повторить в очереди'};
   const jobStatuses = {queued:'В очереди',running:'Выполняется',completed:'Готово',failed:'Ошибка',skipped_stale:'Пропущен: объявление обновилось'};
   const badge = cfg => `<span class="chip ${cfg === 'РКБ / ЖКХ' ? 'chip-jkh' : cfg === 'БП' ? 'chip-bp' : ''}">${escapeHtml(cfg)}</span>`;
@@ -76,21 +78,24 @@
   function safeUrl(str) {
     try {let u=new URL(str); return ['https:','http:'].includes(u.protocol)?u.href:'';} catch {return '';}
   }
-  function salaryText(item) {
+  const titlePrice = /;\s*цена:\s*(\d[\d\s]*(?:[.,]\d{1,2})?)\s*(?:руб\.?|₽|RUB)\s*$/i;
+  function salaryAmount(item) {
     const {salary_from:from,salary_to:to,currency} = item;
-    if (item.source === 'hh' && item.description_excerpt && from == null && to == null) return 'Оплата указана в сводке, если её передал HH';
-    if (from == null && to == null) return 'Бюджет не указан';
+    if (from == null && to == null) {
+      const listed = titlePrice.exec(item.title);
+      return listed ? Number(listed[1].replace(/\s/g,'').replace(',','.')).toLocaleString('ru-RU') + ' ₽' : '';
+    }
     const fmt = n => Number(n).toLocaleString('ru-RU');
     const unit = ['RUR', 'RUB'].includes(currency) ? '₽' : currency || '';
     const amount = from === to ? fmt(from) : from == null ? `до ${fmt(to)}` : to == null ? `от ${fmt(from)}` : `${fmt(from)} – ${fmt(to)}`;
-    return `${item.employment === 'Фриланс-заказ' ? 'Бюджет заказа' : 'Оплата в вакансии'}: ${amount} ${unit}`.trim();
+    return `${amount} ${unit}`.trim();
   }
   function rowHtml(item) {
     const conf = (item.config_names || []).slice(0,2).map(badge).join('') || '<span class="muted-text">—</span>';
     let scoreClass = item.score>=60?'':item.score>=40?'score-mid':'score-low';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
-      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span></span></span>
+      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${item.task_type ? `<span class="chip task-chip">${escapeHtml(taskTypes[item.task_type])}</span>` : ''}</span></span>
       <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}">${item.score}<span class="score-max">/100</span></span></span>
       <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
@@ -98,12 +103,13 @@
     if (state.tab === 'chat') return;
     const request = ++refreshId;
     const q = new URLSearchParams({q:state.search, status:state.tab, config:state.config, source:state.source,
-      project:state.project, sort:state.sort, limit:pageSize, offset:append?state.items.length:0});
+      project:state.project, task_type:state.taskType, sort:state.sort, limit:pageSize, offset:append?state.items.length:0});
     const more = $('load-more');
     more.disabled = true;
     try {
       const [leads, stats] = await Promise.all([getJson('/api/leads?'+q), getJson('/api/stats')]);
       if (request !== refreshId) return;
+      classifiedCount = stats.classified;
       state.items=append ? state.items.concat(leads.items) : leads.items;
       $('stat-total').textContent=stats.total;
       $('stat-promising').textContent=stats.promising;
@@ -135,66 +141,126 @@
       const item=await getJson('/api/leads/'+id);
       if (revision !== drawerRevision) return;
       if (!item?.id) throw new Error('Запись не найдена');
-      const reply=$('reply-text');
-      const editedReply=state.current===id && reply.value!==reply.defaultValue ? reply.value : null;
-      const noteText=state.current===id ? $('interaction-note').value : '';
-      const link=safeUrl(item.url);
-      const reasons=(item.reasons||[]).length?item.reasons.map(x=>`<div class="insight">${escapeHtml(x)}</div>`).join(''):'<div class="muted-text">Нет определённых преимуществ.</div>';
-      const risks=(item.risks||[]).length?item.risks.map(x=>`<div class="insight risk">${escapeHtml(x)}</div>`).join(''):'<div class="muted-text">Явные риски не выявлены. Требуется ручная проверка.</div>';
-      const questions=(item.questions||[]).map(x=>`<div class="insight">${escapeHtml(x)}</div>`).join('');
-      const ai=item.ai_analysis || {};
-      const hasAI=Boolean(item.ai_updated && ai.summary);
-      const aiList = xs => (xs || []).map(x=>`<div class="insight">${escapeHtml(x)}</div>`).join('');
-      const aiPanel=hasAI ? `<div class="ai-report">
-          <div class="ai-title">${item.ai_model==='local-rules'?'Локальный анализ':'✦ Облачный анализ'} <span class="ai-subtitle">${escapeHtml(item.ai_model)} · ${escapeHtml(item.ai_updated)}</span></div>
-          <p class="ai-summary">${escapeHtml(ai.summary)}</p>
-          <div class="ai-evaluation"><span class="ai-fit">${escapeHtml(ai.fit||'проверить')}</span>${ai.configuration_kind && ai.configuration_kind !== 'Неизвестно' ? `<span>Тип конфигурации: ${escapeHtml(ai.configuration_kind)}</span>` : ''}<span>Уверенность: ${escapeHtml(ai.confidence||'низкая')}</span></div>
-          <div class="detail-label">ОЦЕНКА ПРИГОДНОСТИ</div><div class="detail-text">${escapeHtml(ai.fit_reason||'')}</div>
-          <div class="detail-label">ПОТРЕБНОСТИ ЗАКАЗЧИКА</div>${aiList(ai.client_needs)}
-          <div class="detail-label">ВОЗМОЖНЫЕ РИСКИ</div>${aiList(ai.risks)}
-          <div class="detail-label">ВОПРОСЫ</div>${aiList(ai.questions)}
-        </div>` : '<p class="muted-text" style="font-size:12px">Пока использованы только локальные правила. Запустите анализ вручную, если подключили облачный API.</p>';
-
-      showDialog(item.demo?'ДЕМОНСТРАЦИОННОЕ ОБЪЯВЛЕНИЕ':sources[item.source] || 'КАРТОЧКА ЛИДА',item.title,`
-        <div class="inline-row"><div>${(item.config_names||[]).map(badge).join('')}</div><button class="star-btn ${item.favorite?'liked':''}" id="favorite-lead" title="Избранное">${item.favorite?'★':'☆'}</button></div>
-        <div class="detail-meta"><div class="detail-grid"><div><span class="fieldlabel">${item.source === 'hh' ? 'Работодатель' : 'Заказчик'}</span><div class="detail-value">${escapeHtml(item.employer||'Не указан')}</div></div><div><span class="fieldlabel">Релевантность</span><div class="detail-value">${item.score}/100 · ${escapeHtml(item.complexity)}</div></div><div><span class="fieldlabel">Тип конфигурации</span><div class="detail-value">${escapeHtml(item.config_kind)}</div></div><div><span class="fieldlabel">Формат</span><div class="detail-value">${escapeHtml(item.project_type)}</div></div></div></div>
-        <div class="detail-label">УСЛОВИЯ</div><div class="detail-value">${escapeHtml(salaryText(item))}${item.employment?' · '+escapeHtml(item.employment):''}</div>
-        ${link?`<a class="link-external" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">Открыть объявление на площадке ↗</a>`:''}
-        <div class="detail-label">${item.description_excerpt ? 'КРАТКОЕ ОПИСАНИЕ' : 'ОПИСАНИЕ'}</div><div class="detail-text">${escapeHtml(item.description||'Описание не предоставлено')}</div>
-        <div class="detail-label">ПОЧЕМУ ПОДХОДИТ</div>${reasons}
-        <div class="detail-label">ВОПРОСЫ И РИСКИ</div>${risks}
-        <div class="detail-label">ЧТО УТОЧНИТЬ У ЗАКАЗЧИКА</div>${questions}
-        <div class="detail-label">КОМПАНИЯ · ПРОВЕРЕННЫЕ ДАННЫЕ</div>
-        <div class="crm-panel" id="org-panel"><p class="crm-muted">Загружаем профиль организации…</p></div>
-        <div class="ai-heading"><span class="detail-label">КОНВЕЙЕР: АНАЛИЗ → ОБОГАЩЕНИЕ → ОТКЛИК</span><button class="btn btn-primary ai-run" id="queue-lead">↻ Запустить</button></div>
-        <p class="input-help">Статус: <strong id="pipeline-state">${escapeHtml(pipelineStatuses[item.pipeline_state]||pipelineStatuses.unprocessed)}</strong>. Без ключа ИИ используются локальные правила; ИНН и выручка не подставляются без источника.</p>
-        <button class="btn btn-secondary" id="refresh-pipeline">Обновить результат</button>
-        <div class="ai-heading"><span class="detail-label">ОБЛАЧНЫЙ АНАЛИЗ</span><button class="btn btn-secondary ai-run" id="analyze-lead">✦ Анализ отдельно</button></div>
-        <div class="input-help">Текст объявления и название компании передаются настроенному облачному провайдеру.</div>
-        <div id="ai-report-area">${aiPanel}</div>
-        <details class="crm-panel">
-          <summary class="ai-title">Консультация по объявлению</summary>
-          <form id="consult-form">
-            <label class="fieldlabel" for="consult-question">Вопрос</label>
-            <textarea class="reply-field" id="consult-question" maxlength="1500" required placeholder="Например, что уточнить перед оценкой этой задачи?"></textarea>
-            <p class="input-help">Вопрос и текст объявления передаются настроенному облачному провайдеру.</p>
-            <button class="btn btn-secondary" type="submit">Спросить консультанта</button>
-            <div class="detail-text" id="consult-answer" role="status"></div>
-          </form>
-        </details>
-        <div class="detail-label">ЧЕРНОВИК ОТКЛИКА <span class="muted-text">· можно отредактировать перед копированием</span></div>
-        <textarea class="reply-field" id="reply-text" aria-label="Черновик отклика">${escapeHtml(item.draft_text || (hasAI&&ai.draft_reply?ai.draft_reply:item.reply))}</textarea>
-        <div class="drawer-actions"><button id="copy-reply" class="btn btn-primary">Копировать отклик</button><button id="open-status" class="btn btn-secondary">Изменить статус</button></div>
-        <div id="status-panel" class="hidden"><div class="detail-label">СТАТУС ЛИДА</div><select class="select-status" id="status-select">${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${item.status===k?'selected':''}>${v}</option>`).join('')}</select></div>
-        <div class="detail-label">ИСТОРИЯ И ВЗАИМОДЕЙСТВИЯ</div>
-        <div class="crm-panel"><form id="interaction-form"><label class="fieldlabel">Новое действие</label><div class="crm-fields"><div><select class="select-status" id="interaction-kind"><option value="note">Заметка</option><option value="message">Сообщение</option><option value="call">Звонок</option><option value="meeting">Встреча</option><option value="email">Письмо</option><option value="proposal">Предложение</option></select></div><div><button type="submit" class="btn btn-secondary" style="width:100%">Записать в историю</button></div><div class="wide"><textarea class="reply-field" id="interaction-note" maxlength="4000" placeholder="Что сделали и о чём договорились?" required></textarea></div></div></form><div id="history-list" class="crm-muted">Загружаем историю…</div></div>
-        <p class="input-help" style="margin-top:20px">Оценка /100 основана на локальных правилах. Ответ модели не заменяет проверку ТЗ, условий и фактов.</p>`);
+      const sameLead = state.current === id;
+      const body = $('drawer-content');
+      const activeTab = sameLead ? body.querySelector('[aria-selected="true"]')?.dataset.section : 'overview';
+      const opened = sameLead ? [...body.querySelectorAll('details[open][id]')].map(el=>el.id) : [];
+      const scrollPosition = sameLead ? body.scrollTop : 0;
+      const focusId = sameLead ? document.activeElement?.id : '';
+      const reply = $('reply-text');
+      const editedReply = sameLead && reply.value !== reply.defaultValue ? reply.value : null;
+      const noteText = sameLead ? $('interaction-note').value : '';
+      const noteKind = sameLead ? $('interaction-kind').value : 'note';
+      const consultQuestion = sameLead ? $('consult-question').value : '';
+      const consultAnswer = sameLead ? $('consult-answer').textContent : '';
+      const orgDraft = sameLead ? [...body.querySelectorAll('#org-form input')]
+        .filter(input=>input.value !== input.defaultValue).map(input=>[input.id,input.value]) : [];
+      const link = safeUrl(item.url);
+      const ai = item.ai_analysis || {};
+      const hasAI = Boolean(item.ai_updated && ai.summary);
+      const sections = {overview:'Обзор', review:'Разбор', reply:'Отклик'};
+      const tabs = Object.entries(sections).map(([section,label])=>`<button type="button" role="tab"
+        id="tab-${section}" data-section="${section}" aria-controls="panel-${section}">${label}</button>`).join('');
+      const source = item.source === 'openradar' ? orderHost(link) || sources.openradar : sources[item.source] || item.source;
+      const overline = [item.demo ? 'Демо' : source, item.published_at && fmtDate(item.published_at)].filter(Boolean).join(' · ');
+      const description = item.description?.trim() || 'Описание не указано.';
+      const preview = description.replace(/\s+/g,' ').slice(0,320).replace(/\s+\S*$/, '');
+      const longDescription = description.length > 420 || description.split('\n').length > 6;
+      const facts = [
+        ['Тип задачи',taskTypes[item.task_type]],
+        ['Заказчик',item.employer],
+        [item.classification_verified ? 'Теги проверены ИИ' : 'Предварительные теги',
+          (item.config_names || []).join(', ') || (item.classification_verified ? 'Без тегов' : '')],
+        ['Тип конфигурации',item.config_kind !== 'Не определено' && item.config_kind],
+        ['Формат',item.employment || (item.project_type !== 'Не подтверждено' && item.project_type)],
+        ['Объём',item.complexity],
+      ].filter(([,value])=>value);
+      function findings(label, ...groups) {
+        const values = [...new Set(groups.flat().filter(Boolean))];
+        return values.length ? `<section class="lead-findings"><h3>${label}</h3><ul>${values.map(value=>`<li>${escapeHtml(value)}</li>`).join('')}</ul></section>` : '';
+      }
+      showDialog(overline,item.title.replace(titlePrice,'').trim() || item.title,`
+        <div class="lead-bar"><div class="lead-tabs" role="tablist" aria-label="Разделы карточки">${tabs}</div>
+          <button type="button" id="favorite-lead" class="star-btn ${item.favorite?'liked':''}" aria-label="Избранное" aria-pressed="${Boolean(item.favorite)}" title="Избранное">${item.favorite?'★':'☆'}</button></div>
+        <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="lead-pane">
+          <dl class="lead-metrics"><div><dt>${item.employment === 'Фриланс-заказ' ? 'Бюджет' : 'Оплата'}</dt>
+            <dd>${escapeHtml(salaryAmount(item) || (item.employment === 'Фриланс-заказ' ? 'Не указан' : 'Не указана'))}</dd></div>
+            <div><dt>Оценка Radar</dt><dd class="lead-rating">${scoreMarkup(item.score)}</dd></div></dl>
+          <div class="lead-controls">
+            ${link ? `<a class="btn btn-primary" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">Открыть объявление ↗</a>` : ''}
+            <label class="lead-status">Статус <select id="status-select" aria-label="Статус лида">${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${item.status===k?'selected':''}>${v}</option>`).join('')}</select></label>
+          </div>
+          <h3>${item.description_excerpt ? 'Краткое описание' : 'Задача'}</h3>
+          ${longDescription ? `<details id="lead-description" class="lead-description"><summary><span class="lead-preview">${escapeHtml(preview)}…</span><span class="read-more">Читать полностью</span><span class="read-less">Свернуть описание</span></summary><div class="detail-text">${escapeHtml(description)}</div></details>` : `<div class="detail-text">${escapeHtml(description)}</div>`}
+          <dl class="lead-facts">${facts.map(([label,value])=>`<div><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join('')}</dl>
+          <details id="lead-company" class="lead-disclosure"><summary>Реквизиты заказчика</summary><div id="org-panel"><p class="crm-muted">Загружаем профиль…</p></div></details>
+        </section>
+        <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" class="lead-pane" hidden>
+          ${hasAI ? `<div class="lead-verdict"><strong>${escapeHtml(ai.fit || 'Оценка')}</strong><p>${escapeHtml(ai.summary)}</p>${ai.fit_reason ? `<p>${escapeHtml(ai.fit_reason)}</p>` : ''}</div>` : ''}
+          ${findings('Что уточнить',ai.questions,item.questions)}
+          ${findings('Риски',ai.risks,item.risks)}
+          ${findings('Почему подходит',item.reasons)}
+          ${findings('Потребности заказчика',ai.client_needs)}
+          <details id="lead-processing" class="lead-disclosure"><summary>Обработка и анализ</summary>
+            <p class="lead-pipeline-status">Состояние обработки · <strong id="pipeline-state">${escapeHtml(pipelineStatuses[item.pipeline_state]||pipelineStatuses.unprocessed)}</strong></p>
+            <ol class="lead-steps" aria-label="Порядок обработки"><li data-stage="analyze">Анализ</li><li data-stage="enrich">Данные компании</li><li data-stage="draft">Черновик</li></ol>
+            <div class="drawer-actions"><button id="queue-lead" class="btn btn-primary">Запустить обработку</button><button id="refresh-pipeline" class="btn btn-secondary">Обновить</button></div>
+            <div class="lead-model"><button id="analyze-lead" class="btn btn-secondary">Только облачный анализ</button>
+            <p class="input-help">Текст объявления и название компании передаются настроенному провайдеру ИИ.</p>
+            ${hasAI ? `<p class="input-help">${escapeHtml(item.ai_model)} · ${escapeHtml(item.ai_updated)}${ai.confidence ? ' · Уверенность: '+escapeHtml(ai.confidence) : ''}${ai.configuration_kind && ai.configuration_kind !== 'Неизвестно' ? ' · '+escapeHtml(ai.configuration_kind) : ''}</p>` : ''}</div>
+          </details>
+          <details id="lead-consult" class="lead-disclosure"><summary>Консультация по объявлению</summary>
+            <form id="consult-form"><label class="fieldlabel" for="consult-question">Вопрос</label><textarea class="reply-field" id="consult-question" maxlength="1500" required></textarea>
+            <p class="input-help">Вопрос и текст объявления передаются настроенному провайдеру ИИ.</p>
+            <button class="btn btn-secondary" type="submit">Спросить консультанта</button><div class="detail-text" id="consult-answer" role="status"></div></form>
+          </details>
+        </section>
+        <section id="panel-reply" role="tabpanel" aria-labelledby="tab-reply" class="lead-pane" hidden>
+          <label class="fieldlabel" for="reply-text">Черновик отклика</label>
+          <textarea class="reply-field lead-draft" id="reply-text">${escapeHtml(item.draft_text || (hasAI && ai.draft_reply ? ai.draft_reply : item.reply))}</textarea>
+          <div class="drawer-actions"><button id="copy-reply" class="btn btn-primary">Копировать отклик</button></div>
+          <details id="lead-history" class="lead-disclosure"><summary>История и заметки</summary>
+            <form id="interaction-form"><div class="crm-fields"><div><label class="fieldlabel" for="interaction-kind">Действие</label>
+            <select class="select-status" id="interaction-kind"><option value="note">Заметка</option><option value="message">Сообщение</option><option value="call">Звонок</option><option value="meeting">Встреча</option><option value="email">Письмо</option><option value="proposal">Предложение</option></select></div>
+            <div class="wide"><label class="fieldlabel" for="interaction-note">Что произошло</label><textarea class="reply-field" id="interaction-note" maxlength="4000" required></textarea></div></div>
+            <button type="submit" class="btn btn-secondary">Записать в историю</button></form><div id="history-list" class="crm-muted">Загружаем историю…</div>
+          </details>
+        </section>`);
       state.current=item.id;
-      if (editedReply !== null) $('reply-text').value=editedReply;
-      $('interaction-note').value=noteText;
+      const tabButtons = [...body.querySelectorAll('[role="tab"]')];
+      function selectSection(section) {
+        for (const tab of tabButtons) {
+          const selected = tab.dataset.section === section;
+          tab.setAttribute('aria-selected', String(selected));
+          tab.tabIndex = selected ? 0 : -1;
+          $(tab.getAttribute('aria-controls')).hidden = !selected;
+        }
+        body.scrollTop = 0;
+      }
+      selectSection(activeTab || 'overview');
+      for (const [index,tab] of tabButtons.entries()) {
+        tab.addEventListener('click',()=>selectSection(tab.dataset.section));
+        tab.addEventListener('keydown',event=>{
+          const n = tabButtons.length;
+          const next = {ArrowLeft:(index+n-1)%n, ArrowRight:(index+1)%n, Home:0, End:n-1}[event.key];
+          if (next === undefined) return;
+          event.preventDefault();
+          tabButtons[next].click();
+          tabButtons[next].focus();
+        });
+      }
+      for (const sectionId of opened) if ($(sectionId)) $(sectionId).open = true;
+      if (editedReply !== null) $('reply-text').value = editedReply;
+      $('interaction-note').value = noteText;
+      $('interaction-kind').value = noteKind;
+      $('consult-question').value = consultQuestion;
+      $('consult-answer').textContent = consultAnswer;
+      if (focusId) $(focusId)?.focus({preventScroll:true});
+      body.scrollTop = scrollPosition;
       const card=$('queue-lead');
       const orgPanel=$('org-panel');
       const historyList=$('history-list');
+      const steps=body.querySelectorAll('.lead-steps li');
       card.addEventListener('click',async()=>{
         const button=$('queue-lead');button.disabled=true;
         try {const res=await postJson(`/api/v1/leads/${item.id}/pipeline`,{});
@@ -219,6 +285,7 @@
             <div><label class="fieldlabel">Отчётный год</label><input id="org-year" type="number" min="2000" max="2100" class="input-field" value="${org.revenue_year??''}" placeholder="2025"></div>
             <div class="wide"><label class="fieldlabel">Ссылка на источник</label><input id="org-source" class="input-field" value="${escapeHtml(org.source_url||'')}" placeholder="https://..." maxlength="1500"></div>
             </div><p class="crm-help">Данные вводятся только по проверенному источнику. HH не предоставляет гарантированную выручку или ИНН.</p><button type="submit" class="btn btn-secondary">Сохранить компанию</button></form>`;
+          for (const [field,value] of orgDraft) $(field).value = value;
           $('org-form').addEventListener('submit',async e=>{e.preventDefault();
             const updates={sector:$('org-sector').value.trim(),
               inn:$('org-inn').value.trim()||null,okved:$('org-okved').value.trim(),
@@ -231,6 +298,16 @@
       })();
       async function loadHistory(){
         try {const results=await getJson(`/api/v1/leads/${item.id}/history`);
+          const boundary = results.items.findIndex(e=>e.type==='pipeline_queued' || e.type==='source_updated');
+          const run = boundary >= 0 && results.items[boundary].type==='pipeline_queued' ? results.items.slice(0,boundary) : [];
+          for (const step of steps) {
+            const event = run.find(e=>e.details?.stage===step.dataset.stage && e.type.startsWith('job_'));
+            const skipped = step.dataset.stage==='enrich' && run.some(e=>e.type==='enrichment_skipped');
+            const label = event?.type==='job_completed' ? (skipped?'Пропущено':'Готово') : event?.type==='job_failed' ? 'Ошибка' : '';
+            let status = step.querySelector('small');
+            if (!status) {status=document.createElement('small');step.append(status)}
+            status.textContent=label;
+          }
           const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен'};
           historyList.innerHTML=results.items.length?results.items.map(e=>`<div class="history-item"><div class="history-title">${escapeHtml(names[e.type]||e.type)}</div><div class="history-meta">${escapeHtml(e.created_at)} · ${escapeHtml(e.actor)}</div><div class="history-details">${escapeHtml(e.details?.note||e.details?.error|| (e.details?.stage ? 'Этап: '+e.details.stage : ''))}</div></div>`).join(''):'<p class="crm-muted">История пока пустая.</p>';
         }catch(e){historyList.textContent='Не удалось загрузить историю';}
@@ -262,7 +339,18 @@
         }
       });
       $('favorite-lead').addEventListener('click',async()=>{
-        try {await postJson(`/api/leads/${item.id}/favorite`, {value:!item.favorite});if(card.isConnected)await openLead(id);await refresh();} catch(e){toast(e.message,true)}
+        const button = $('favorite-lead');
+        button.disabled = true;
+        try {
+          const favorite = !item.favorite;
+          await postJson(`/api/leads/${item.id}/favorite`, {value:favorite});
+          item.favorite = favorite;
+          button.classList.toggle('liked',favorite);
+          button.setAttribute('aria-pressed',String(favorite));
+          button.textContent = favorite ? '★' : '☆';
+          if (card.isConnected) await loadHistory();
+          await refresh();
+        } catch(e){toast(e.message,true)} finally {button.disabled=false}
       });
       $('copy-reply').addEventListener('click',async()=>{
         const text=$('reply-text').value;
@@ -270,18 +358,36 @@
           $('reply-text').select();document.execCommand('copy');toast('Текст выделен для копирования.');
         }
       });
-      $('open-status').addEventListener('click',()=>{$('status-panel').classList.toggle('hidden')});
       $('status-select').addEventListener('change',async(e)=>{
-        try{await postJson(`/api/leads/${item.id}/status`,{value:e.target.value});toast('Статус обновлён');await refresh();if(card.isConnected)await openLead(id)}catch(err){toast(err.message,true)}
+        const select=e.target;
+        select.disabled=true;
+        try {
+          await postJson(`/api/leads/${item.id}/status`,{value:select.value});
+          item.status=select.value;
+          if (card.isConnected) await loadHistory();
+          await refresh();
+          toast('Статус обновлён');
+        } catch(err){select.value=item.status;toast(err.message,true)} finally {select.disabled=false}
       });
     } catch(e){toast(e.message,true)}
   }
   async function openJobs(){
-    showDialog('ОБРАБОТКА','Очередь задач',`<button id="refresh-jobs" class="btn btn-secondary">Обновить очередь</button><div id="jobs-list">Загружаем…</div>`);
+    showDialog('ОБРАБОТКА','Очередь задач',`<button id="refresh-jobs" class="btn btn-secondary">Обновить очередь</button> <button id="classify-existing" class="btn btn-secondary">Классифицировать имеющиеся лиды</button><div id="jobs-list">Загружаем…</div>`);
     $('refresh-jobs').addEventListener('click',()=>{openJobs();refresh()});
+    $('classify-existing').addEventListener('click', async event=>{
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const result = await postJson('/api/v1/classification/queue');
+        toast(result.queued ? `Добавлено в очередь классификации: ${result.queued}` : 'Новых лидов для очереди нет');
+        await refresh();
+        if (button.isConnected) await openJobs();
+      } catch (error) {toast(error.message,true)}
+      finally {button.disabled = false}
+    });
     const list=$('jobs-list');
     try {const result=await getJson('/api/v1/jobs');
-      list.innerHTML=result.items.length?result.items.map(job=>`<div class="crm-panel"><div class="crm-top"><h3>Лид #${job.lead_id} · ${escapeHtml(job.stage)}</h3><span class="crm-status-pill">${escapeHtml(jobStatuses[job.status]||job.status)}</span></div>
+      list.innerHTML=result.items.length?result.items.map(job=>`<div class="crm-panel"><div class="crm-top"><h3>Лид #${job.lead_id} · ${escapeHtml(job.stage === 'classify' ? 'Классификация' : job.stage)}</h3><span class="crm-status-pill">${escapeHtml(jobStatuses[job.status]||job.status)}</span></div>
         <p class="crm-muted">Попытки: ${job.attempts} · ${escapeHtml(job.created_at)}</p>${job.error?`<p class="insight risk">${escapeHtml(job.error)}</p>`:''}
         ${job.status==='failed'?`<button class="btn btn-secondary retry-job" data-id="${job.id}">Повторить этап</button>`:''}</div>`).join(''):'<p class="crm-muted">Очередь пуста. Запусти обработку из карточки лида.</p>';
       list.querySelectorAll('.retry-job').forEach(button=>button.addEventListener('click',async()=>{
@@ -445,6 +551,7 @@
   }
   let searchTimer;
   $('query').addEventListener('input',e=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{state.search=e.target.value;refresh()},230)});
+  $('task-type-filter').addEventListener('change',e=>{state.taskType=e.target.value;refresh()});
   $('config-filter').addEventListener('change',e=>{state.config=e.target.value;refresh()});
   const sourceFilter = $('source-filter');
   for (const [id, name] of Object.entries(sources)) sourceFilter.add(new Option(name, id), sourceFilter.options.length-1);
@@ -469,16 +576,125 @@
   }));
   const chatForm = $('chat-form');
   const chatMessage = $('chat-message');
-  const chatSend = chatForm.querySelector('button');
+  const chatSend = chatForm.querySelector('.chat-send');
+  const chatTop = $('chat-top');
   const chatHistory = [];
   let chatPending = false;
   chatMessage.addEventListener('input',()=>{chatSend.disabled=chatPending || !chatMessage.value.trim()});
   chatMessage.addEventListener('keydown',event=>{
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      if (!chatSend.disabled) chatForm.requestSubmit();
+      if (!chatSend.disabled) chatForm.requestSubmit(chatSend);
     }
   });
+  function rankedOrderCount(text) {
+    // Only a plain ranking is local. Requests with extra criteria go to the consultant.
+    const query = text.toLowerCase().replace(/[!?.,:;–—-]/g, ' ').replace(/\s+/g, ' ').trim();
+    const match = /^(?:(?:чат|привет|покажи|дай|выведи|пожалуйста|есть варианты по заказам) )*топ(?: ([1-9]\d?))?(?: (?:заказов|заказа|заказ))?(?: по оценке)?$/.exec(query);
+    return match ? Number(match[1] || 5) : 0;
+  }
+
+  function orderHost(url) {
+    const href = safeUrl(url);
+    return href ? new URL(href).hostname.replace(/^www\./, '') : '';
+  }
+
+  async function rankedOrders(limit) {
+    const recommendations = [];
+    let offset = 0;
+    while (recommendations.length < limit) {
+      const query = new URLSearchParams({project:'orders', sort:'score', limit:pageSize, offset});
+      const page = await getJson('/api/v1/leads?' + query);
+      for (const item of page.items) {
+        if (item.demo || item.source === 'telegram' || ['t.me','telegram.me'].includes(orderHost(item.url))) continue;
+        recommendations.push(item);
+        if (recommendations.length === limit) break;
+      }
+      if (!page.has_more || !page.items.length) break;
+      offset += page.items.length;
+    }
+    const answer = recommendations.length ? 'Заказы по оценке Radar' : 'В базе пока нет фриланс-заказов для подборки.';
+    return {answer, recommendations};
+  }
+
+  function orderLinkKey(value) {
+    const href = safeUrl(value);
+    if (!href) return '';
+    const url = new URL(href);
+    for (const key of Array.from(url.searchParams.keys())) {
+      if (/^(utm_|hhtm)|^(gclid|fbclid)$/i.test(key)) url.searchParams.delete(key);
+    }
+    url.searchParams.sort();
+    const host = url.host.replace(/^www\./, '');
+    let path = url.pathname.replace(/\/+$/, '');
+    if (host === '1clancer.ru') path = path.replace(/^\/offer\/taskId=/i, '/task/');
+    return host + path + url.search;
+  }
+
+  async function consultantReply(question) {
+    const reply = await postJson('/api/v1/chat',{messages:[...chatHistory.slice(-10),question]});
+    const answer = reply.answer || '';
+    const list = /^\s*(?:\*\*)?\d+[.)]\s+/m.test(answer);
+    if (reply.recommendations?.length) {
+      return {answer:list ? 'Подборка заказов' : answer, recommendations:reply.recommendations};
+    }
+    // A running older server may still return only prose. Link identities survive paraphrased titles.
+    const links = answer.match(/https?:\/\/[^\s<>"\])]+/gi) || [];
+    if (!links.length || (!list && links.length < 2)) return reply;
+    const keys = [...new Set(links.map(link=>orderLinkKey(link.replace(/[.,;*!]+$/,''))).filter(Boolean))];
+    let items = state.items;
+    if (!keys.every(key=>items.some(item=>orderLinkKey(item.url) === key))) {
+      try {
+        // The consultant receives the first 100 leads ordered by score, independent of the list filters.
+        items = (await getJson('/api/v1/leads?sort=score&limit=100')).items;
+      } catch {
+        return reply;
+      }
+    }
+    const byLink = new Map(items.filter(item=>!item.demo).map(item=>[orderLinkKey(item.url),item]));
+    const recommendations = keys.map(key=>byLink.get(key)).filter(Boolean);
+    return {
+      answer:list && recommendations.length && recommendations.length === keys.length ? 'Подборка заказов' : answer,
+      recommendations
+    };
+  }
+
+  function scoreMarkup(value) {
+    if (!Number.isFinite(value)) return 'Нет оценки';
+    const score = Math.max(0,Math.min(100,value));
+    return `<strong>${score}<small>/100</small></strong><meter min="0" max="100" value="${score}" aria-hidden="true"></meter>`;
+  }
+
+  function chatOrderCard(item) {
+    const href = safeUrl(item.url);
+    const task = taskTypes[item.task_type];
+    const platform = (item.source === 'openradar' && orderHost(href)) || sources[item.source] || item.source || 'Не указана';
+    const title = item.title.replace(titlePrice, '').trim() || item.title;
+    const budget = salaryAmount(item);
+    const description = (item.description || '').replace(/\s+/g, ' ').trim();
+    const summary = item.reason || (description.length > 210 ? description.slice(0,210).replace(/\s+\S*$/, '') + '…' : description);
+    const card = document.createElement('article');
+    card.className = 'chat-card';
+    card.innerHTML = `
+      <header class="chat-card-head"><h3>${escapeHtml(title)}</h3><span class="chat-platform" title="Площадка">${escapeHtml(platform)}</span></header>
+      ${task ? `<span class="chip task-chip">${escapeHtml(task)}</span>` : ''}
+      <dl class="chat-card-fields">
+        <div><dt>Бюджет</dt><dd class="chat-budget">${escapeHtml(budget || 'Не указан')}</dd></div>
+        <div><dt>Оценка Radar</dt><dd class="chat-score">${scoreMarkup(item.score)}</dd></div>
+      </dl>
+      ${summary ? `<div class="chat-summary"><span class="fieldlabel">${item.reason ? 'Почему подходит' : 'Кратко о задаче'}</span><p>${escapeHtml(summary)}</p></div>` : ''}
+      <footer>${href ? `<a class="chat-card-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Открыть объявление <span aria-hidden="true">↗</span></a>` : '<span class="muted-text">Ссылка не указана</span>'}</footer>`;
+    if (Number.isInteger(item.id)) {
+      const details = document.createElement('button');
+      details.type = 'button';
+      details.className = 'chat-detail-link';
+      details.textContent = 'Карточка Radar';
+      details.addEventListener('click',()=>openLead(item.id));
+      card.querySelector('footer').append(details);
+    }
+    return card;
+  }
+
   function showChatMessage(text, assistant=false, cards=[]) {
     const message = document.createElement('div');
     message.className = 'chat-message';
@@ -501,20 +717,7 @@
     if (cards.length) {
       const grid = document.createElement('div');
       grid.className = 'chat-cards';
-      for (const item of cards) {
-        const card = document.createElement('article');
-        card.className = 'chat-card';
-        const title = escapeHtml(item.title);
-        const href = safeUrl(item.url);
-        const budget = item.salary_from != null || item.salary_to != null ? salaryText(item) : '';
-        card.innerHTML = `
-          <div class="chat-card-meta"><span>${escapeHtml(sources[item.source] || item.source)}</span><span class="chat-fit" title="Оценка Radar">Совпадение · ${escapeHtml(item.score)}/100</span></div>
-          <h3>${href ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${title}</a>` : title}</h3>
-          ${item.reason ? `<p>${escapeHtml(item.reason)}</p>` : ''}
-          ${budget ? `<div class="chat-budget">Бюджет · ${escapeHtml(budget)}</div>` : ''}
-          ${href ? `<a class="chat-card-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Открыть объявление <span aria-hidden="true">↗</span></a>` : ''}`;
-        grid.append(card);
-      }
+      grid.append(...cards.map(chatOrderCard));
       message.append(grid);
     }
     const thread = $('chat-thread');
@@ -525,15 +728,20 @@
   }
   chatForm.addEventListener('submit',async event=>{
     event.preventDefault();
-    const text = chatMessage.value.trim();
+    const quick = chatTop && event.submitter === chatTop;
+    const text = quick ? chatTop.textContent : chatMessage.value.trim();
     if (!text || chatPending) return;
     const message = showChatMessage(text);
     chatPending = true;
-    chatMessage.value = '';
+    if (!quick) chatMessage.value = '';
     chatSend.disabled = true;
+    if (chatTop) chatTop.disabled = true;
     $('chat-status').textContent = 'Radar отвечает…';
     try {
-      const {answer,recommendations=[]} = await postJson('/api/v1/chat',{messages:[...chatHistory.slice(-10),text]});
+      const count = rankedOrderCount(text);
+      const {answer,recommendations=[]} = count
+        ? await rankedOrders(count)
+        : await consultantReply(text);
       showChatMessage(answer,true,recommendations);
       const previousSelection = recommendations.map(item=>`${item.id}. ${item.title}`).join('\n');
       chatHistory.push(text,[answer,previousSelection].filter(Boolean).join('\n').slice(0,6000));
@@ -542,10 +750,11 @@
     } catch(error) {
       message.remove();
       if (!$('chat-thread').children.length) $('chat-thread').classList.add('hidden');
-      if (!chatMessage.value) chatMessage.value = text;
+      if (!quick && !chatMessage.value) chatMessage.value = text;
       $('chat-status').textContent = error.message;
     } finally {
       chatPending = false;
+      if (chatTop) chatTop.disabled = false;
       chatSend.disabled = !chatMessage.value.trim();
     }
   });
@@ -567,4 +776,15 @@
     if(s.enabled) label.title=`Анализ · ${s.model}\nКонсультация · ${s.consult_model}`;
   }).catch(()=>{$('ai-state').textContent='Режим анализа не определён';});
   refresh();
+  setInterval(async()=>{
+    if (document.hidden || state.tab === 'chat' || !$('overlay').classList.contains('hidden')) return;
+    const request = refreshId;
+    try {
+      const stats = await getJson('/api/stats');
+      if (request === refreshId && state.tab !== 'chat') {
+        $('queue-count').textContent = `Очередь: ${stats.queued_jobs ?? 0}`;
+        if (stats.classified !== classifiedCount && state.items.length <= pageSize) await refresh();
+      }
+    } catch { /* The next refresh will retry when the server is available. */ }
+  }, 6000);
 })();

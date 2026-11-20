@@ -33,8 +33,18 @@ class ServerTests(unittest.TestCase):
     def test_01_health(self):
         s,data,_=self.get('/api/health');self.assertEqual(s,200);self.assertTrue(json.loads(data)['ok'])
     def test_02_static_ui(self):
-        for path,word in [('/','Поиск заказов'),('/static/app.js','openLead'),('/static/styles.css','stat-card')]:
+        for path,word in [('/', 'на радаре.'),('/static/app.js','openLead'),('/static/styles.css','Bounded-Black.ttf'),('/static/radar.svg','<svg')]:
             s,data,_=self.get(path);self.assertEqual(s,200);self.assertIn(word,data)
+
+    def test_local_display_font(self):
+        import struct
+        with urlopen(self.url+'/static/fonts/Bounded-Black.ttf',timeout=4) as response:
+            self.assertEqual(response.status,200)
+            self.assertEqual(response.headers.get_content_type(),'font/ttf')
+            raw=response.read()
+        self.assertEqual(raw[:4],b'\x00\x01\x00\x00')
+        words=struct.iter_unpack('>I',raw+b'\0'*(-len(raw)%4))
+        self.assertEqual(sum(word for (word,) in words) & 0xffffffff,0xb1b0afba)
     def test_03_scan_mock_hh(self):
         status,data=self.post('/api/scan',{'queries':['1С'],'limit':5})
         self.assertEqual(status,200);self.assertEqual(data['scanned'],1)

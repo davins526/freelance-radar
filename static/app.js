@@ -55,11 +55,11 @@
   function rowHtml(item) {
     let conf = item.config_names?.length ? item.config_names.slice(0,2).map(badge).join('') : '<span class="chip chip-unknown">Не указано</span>';
     let scoreClass = item.score>=60?'':item.score>=40?'score-mid':'score-low';
-    let demotag = item.demo ? `<span style="color:#d1ad7a">ДЕМО</span><span class="tiny-sep"></span>` : '';
+    let demotag = item.demo ? '<span class="lead-demo">ДЕМО</span><span class="tiny-sep"></span>' : '';
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
-      <div style="min-width:0"><div class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</div><div class="lead-meta">${demotag}<span>${escapeHtml(item.employer || 'Работодатель не указан')}</span><span class="tiny-sep"></span><span>${fmtDate(item.published_at)}</span></div></div>
-      <div class="config-col">${conf}</div><div class="score-col"><span class="score-pill ${scoreClass}"><span class="score-light"></span>${item.score}<span class="muted-text" style="font-size:10px">/100</span></span></div>
-      <div class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></div><span class="lead-arrow">›</span></button>`;
+      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${demotag}<span>${escapeHtml(item.employer || 'Работодатель не указан')}</span><span class="tiny-sep"></span><span class="lead-date">${fmtDate(item.published_at)}</span></span></span>
+      <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}">${item.score}<span class="score-max">/100</span></span></span>
+      <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
   async function refresh() {
     const q = new URLSearchParams({q:state.search, status:state.tab==='favorites'?'all':state.tab, config:state.config, sort:state.sort, fav:state.tab==='favorites'?'1':'0'});
@@ -247,8 +247,11 @@
   $('config-filter').addEventListener('change',e=>{state.config=e.target.value;refresh()});
   $('sort').addEventListener('change',e=>{state.sort=e.target.value;refresh()});
   document.querySelectorAll('.nav-button').forEach(button=>button.addEventListener('click',()=>{
-    document.querySelectorAll('.nav-button').forEach(b=>b.classList.remove('active'));
-    button.classList.add('active');state.tab=button.dataset.tab;refresh();
+    document.querySelectorAll('.nav-button').forEach(b=>{
+      b.classList.toggle('active', b===button);
+      b.setAttribute('aria-pressed', String(b===button));
+    });
+    state.tab=button.dataset.tab;refresh();
   }));
   $('lead-list').addEventListener('click',e=>{const row=e.target.closest('.lead-row');if(row)openLead(Number(row.dataset.id))});
   $('jobs-open').addEventListener('click',openJobs);
@@ -259,6 +262,6 @@
   $('demo-clear').addEventListener('click',async()=>{if(!confirm('Удалить вымышленные демо-объявления? Реальные и вручную добавленные записи сохранятся.'))return;try{const x=await postJson('/api/demo/clear');await refresh();toast(`Удалено ${x.removed} демо-записей`)}catch(e){toast(e.message,true)}});
   $('export-button').addEventListener('click',()=>{$('export-menu').classList.toggle('hidden')});
   document.addEventListener('click',e=>{if(!e.target.closest('.drop-wrap'))$('export-menu').classList.add('hidden')});
-  getJson('/api/ai/status').then(s=>{const label=$('ai-state');if(label)label.textContent=s.enabled?'✦ OpenRouter подключён':'ИИ — нужен ключ OpenRouter';}).catch(()=>{});
+  getJson('/api/ai/status').then(s=>{$('ai-state').textContent=s.enabled?'OpenRouter подключён':'Локальный анализ';}).catch(()=>{$('ai-state').textContent='Режим анализа не определён';});
   refresh();
 })();

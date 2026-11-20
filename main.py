@@ -87,6 +87,10 @@ def build_handler(store: Store, client_factory=None, ai_factory=None):
                 return self.static('static/styles.css', 'text/css; charset=utf-8')
             if path == '/static/app.js':
                 return self.static('static/app.js', 'text/javascript; charset=utf-8')
+            if path == '/static/radar.svg':
+                return self.static('static/radar.svg', 'image/svg+xml')
+            if path == '/static/fonts/Bounded-Black.ttf':
+                return self.static('static/fonts/Bounded-Black.ttf', 'font/ttf')
             if path == '/api/health':
                 return self.respond({'ok': True, 'version': '0.4.0'})
             if path == '/api/hh/config':

@@ -14,7 +14,7 @@ STATUSES = {
     # Backwards compatibility with 0.2/0.3.
     'considering': 'В работе (старый статус)', 'applied': 'Отклик отправлен (старый статус)',
 }
-STAGES = ('analyze', 'enrich', 'draft', 'classify')
+STAGES = ('analyze', 'enrich', 'draft', 'classify', 'qualify', 'deep')
 PIPELINE_VERSION = 'v0.4.1'
 PUBLICATION_FIELDS = ('source', 'external_id', 'title', 'description', 'description_excerpt',
                       'url', 'employer', 'employer_id', 'published_at', 'deadline',
@@ -58,7 +58,9 @@ def setup(con):
             ('pipeline_state', "TEXT NOT NULL DEFAULT 'unprocessed'"),
             ('draft_text', "TEXT NOT NULL DEFAULT ''"),
             ('task_type', "TEXT NOT NULL DEFAULT ''"), ('verified_configs', 'TEXT'),
-            ('deadline', "TEXT NOT NULL DEFAULT ''")):
+            ('deadline', "TEXT NOT NULL DEFAULT ''"), ('qualification', "TEXT NOT NULL DEFAULT '{}'"),
+            ('route', "TEXT NOT NULL DEFAULT ''"), ('dossier', "TEXT NOT NULL DEFAULT '{}'"),
+            ('commercial_rank', 'INTEGER')):
         if field not in columns:
             con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
     con.execute('''CREATE TABLE IF NOT EXISTS lead_events (
@@ -81,6 +83,25 @@ def setup(con):
         UNIQUE(lead_id, stage, version_key)
     )''')
     con.execute('CREATE INDEX IF NOT EXISTS idx_jobs_queue ON processing_jobs(status,id)')
+    if 'available_at' not in {r[1] for r in con.execute('PRAGMA table_info(processing_jobs)')}:
+        con.execute('ALTER TABLE processing_jobs ADD COLUMN available_at TEXT')
+    con.execute('''CREATE TABLE IF NOT EXISTS model_results (
+        stage TEXT NOT NULL, cache_key TEXT NOT NULL, model TEXT NOT NULL, schema_version TEXT NOT NULL,
+        lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL, result TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(stage,cache_key)
+    )''')
+    con.execute('''CREATE TABLE IF NOT EXISTS model_calls (
+        id INTEGER PRIMARY KEY, stage TEXT NOT NULL, called_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )''')
+    con.execute('CREATE INDEX IF NOT EXISTS idx_model_calls_at ON model_calls(called_at)')
+    con.execute('''CREATE TABLE IF NOT EXISTS model_cooldowns (
+        stage TEXT PRIMARY KEY, until TEXT NOT NULL
+    )''')
+    con.execute('''CREATE TABLE IF NOT EXISTS organization_facts (
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        field TEXT NOT NULL, value TEXT NOT NULL, source_url TEXT NOT NULL, verifier TEXT NOT NULL,
+        verified_at TEXT NOT NULL, PRIMARY KEY(organization_id,field,verifier)
+    )''')
     con.execute('''CREATE TABLE IF NOT EXISTS publication_versions (
         id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
         payload TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP

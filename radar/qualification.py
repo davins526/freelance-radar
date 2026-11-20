@@ -1,0 +1,128 @@
+"""TypeSafe decisions via the documented PlusVibe endpoint; routing stays in Python."""
+import json
+import math
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from .settings import number
+from .transport import ProviderError, retry_after
+
+MODEL = 'typesafe/jev-1.14'
+URL = 'https://plusvibeapi.ru/v1/decisions'
+VERSION = 'jev-radar/1'
+
+
+def noul(text):
+    return {'type': 'noul', 'instructions': text}
+
+
+def choice(text, **criteria):
+    return {'type': 'choice', 'instructions': text, 'criteria': criteria}
+
+
+def score(text, low, middle, high):
+    return {'type': 'score', 'instructions': text, 'criteria': [low, middle, high]}
+
+
+QUESTIONS = {
+    'commercial': noul('Is this a paid project, fixed deliverable, or contract engagement? Unknown price does not mean unpaid.'),
+    'one_c': noul('Does the deliverable involve the 1C:Enterprise platform (not merely Bitrix)?'),
+    'housing': noul('Does the requested work involve ЖКХ, utility billing, РКБ, personal utility accounts or ЕПД?'),
+    'employment': noul('Is this explicitly ongoing salaried employment rather than an individual project?'),
+    'configuration': choice('Identify only the referenced 1C configuration; use unknown if unspecified.',
+        housing='1С ЖКХ or РКБ', accounting='Бухгалтерия / БП', trade='УТ', payroll='ЗУП', erp='1С ERP',
+        other='another named 1C configuration', unknown='not stated or cannot determine'),
+    'category': choice('Identify the principal deliverable.', report='report', processing='external processing',
+        integration='integration or exchange', export='data export', import_data='data import',
+        print_form='print form', fix='bug fix', consultation='consultation', support='ongoing support',
+        other='other identified deliverable', unknown='cannot determine'),
+    'fit': score('Assess fit for a team specializing in 1C development with a priority in ЖКХ.',
+                 'unrelated to 1C', 'relevant but broad or unclear', 'clear commercial development in 1C'),
+    'delegation': score('How readily could a qualified 1C contractor execute the defined scope?',
+                        'cannot currently delegate', 'requires substantial clarification', 'clear bounded scope'),
+    'repeatability': score('Can the deliverable be reused for similar businesses?',
+                           'client-specific', 'partially reusable or unclear', 'common repeatable requirement'),
+}
+
+
+def probability(value, limit=1):
+    return type(value) in (int, float) and 0 <= value <= limit and math.isfinite(value)
+
+
+def state_for(lead):
+    return {'title': lead['title'][:300], 'description': lead['description'][:7500],
+            'description_excerpt': lead.get('description_excerpt', False), 'format': lead.get('employment', '')}
+
+
+def route(values, *, excerpt=False):
+    keep = number('RADAR_KEEP_THRESHOLD', 75, 1, 100)
+    review = number('RADAR_REVIEW_THRESHOLD', 45, 0, keep - 1)
+    confidence = number('RADAR_JEV_CONFIDENCE_PERCENT', 65, 0, 100) / 100
+    one_c, commercial, employment = (values[name] for name in ('one_c', 'commercial', 'employment'))
+    fit, certainty = values['preliminary_score'], values['confidence']
+    if fit >= keep and certainty >= confidence and one_c >= .75 and commercial >= .70 and employment <= .30:
+        return 'KEEP', 'Есть уверенные признаки коммерческой задачи по 1С'
+    if not excerpt and fit < review and certainty >= confidence and (one_c <= .15 or (employment >= .90 and commercial <= .15)):
+        return 'REJECT', 'Явно вне профиля 1С или подтверждённый штатный формат'
+    return 'REVIEW', 'Недостаточно данных или признаки противоречивы'
+
+
+def normalize(raw):
+    answers = raw.get('answers') if isinstance(raw, dict) else None
+    if not isinstance(answers, dict):
+        raise ProviderError('Jev: отсутствует answers')
+    values = {}
+    for name, question in QUESTIONS.items():
+        answer = answers.get(name)
+        primitive = question['type']
+        if not isinstance(answer, dict) or answer.get('type', primitive) != primitive:
+            raise ProviderError(f'Jev: неверный ответ {name}')
+        value = answer.get(primitive)
+        if primitive == 'noul' and probability(value):
+            values[name] = value
+        elif primitive == 'choice' and isinstance(value, str) and value in question['criteria']:
+            values[name] = value
+        elif primitive == 'score' and probability(value, len(question['criteria']) - 1) and probability(answer.get('confidence')):
+            values[name] = 100 * value / (len(question['criteria']) - 1)
+        else:
+            raise ProviderError(f'Jev: некорректное значение {name}')
+    values['preliminary_score'] = values.pop('fit')
+    values['confidence'] = answers['fit']['confidence']
+    return values
+
+
+class JevClient:
+    def __init__(self, key, *, model=MODEL, opener=None):
+        if not key.startswith('sk-pv-'):
+            raise ProviderError('Jev: требуется ключ PlusVibe')
+        self.key, self.model, self.opener = key, model, opener or urlopen
+
+    def classify(self, lead):
+        request = Request(URL, data=json.dumps({'model': self.model, 'state': state_for(lead),
+                           'questions': QUESTIONS}, ensure_ascii=False).encode(),
+                          headers={'Content-Type': 'application/json'}, method='POST')
+        request.add_unredirected_header('Authorization', 'Bearer ' + self.key)
+        t = time.monotonic()
+        try:
+            with self.opener(request, timeout=number('RADAR_JEV_TIMEOUT', 15, 1, 90)) as response:
+                body = response.read(256_001)
+                if len(body) > 256_000:
+                    raise ProviderError('Jev: превышен лимит размера ответа')
+                raw = json.loads(body)
+        except HTTPError as error:
+            with error:
+                cause = ''
+                try:
+                    if json.loads(error.read(4096)).get('error', {}).get('cause') == 'decisions_upstream_refused':
+                        cause = ' (decisions_upstream_refused)'
+                except (ValueError, AttributeError):
+                    pass
+                raise ProviderError(f'Jev: HTTP {error.code}{cause}', status=error.code,
+                                    delay=retry_after((error.headers or {}).get('Retry-After'))) from error
+        except OSError as error:
+            raise ProviderError('Jev: ошибка сети', transient=True) from error
+        except ValueError as error:
+            raise ProviderError('Jev: некорректный JSON') from error
+        return {'value': normalize(raw), 'raw': raw, 'usage': raw.get('usage', {}),
+                'duration_ms': round((time.monotonic() - t) * 1000), 'model': self.model}

@@ -2,9 +2,33 @@ from http.client import IncompleteRead
 from socket import gaierror
 from ssl import SSLCertVerificationError
 from urllib.error import HTTPError, URLError
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 NETWORK_ERRORS = (OSError, IncompleteRead)
 RETRYABLE_HTTP = {500, 502, 503, 504}
+
+
+def retry_after(value):
+    if not value:
+        return None
+    try:
+        delay = int(value)
+    except ValueError:
+        try:
+            stamp = parsedate_to_datetime(value)
+            delay = int((stamp - datetime.now(timezone.utc)).total_seconds()) + 1
+        except (ValueError, TypeError, OverflowError):
+            return None
+    return max(0, min(604800, delay))
+
+
+class ProviderError(Exception):
+    def __init__(self, message, *, status=None, delay=None, transient=False):
+        super().__init__(message)
+        self.status = status
+        self.delay = delay
+        self.transient = transient or status in (429, 500, 502, 503, 504)
 
 
 def network_reason(error):

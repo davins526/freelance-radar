@@ -1,0 +1,149 @@
+"""Durable source runs, opt-in scheduling and SQLite snapshots without a browser."""
+import json
+import logging
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
+import threading
+from uuid import uuid4
+
+from .settings import flag, number, selected
+from .sources import LABELS
+from . import notifications
+
+LOG = logging.getLogger(__name__)
+
+
+def setup(con):
+    con.execute('''CREATE TABLE IF NOT EXISTS source_runs (
+        id INTEGER PRIMARY KEY, group_id TEXT NOT NULL, source TEXT NOT NULL, payload TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'queued', started_at TEXT, finished_at TEXT,
+        result TEXT NOT NULL DEFAULT '{}'
+    )''')
+    con.execute('CREATE INDEX IF NOT EXISTS idx_source_runs_group ON source_runs(group_id,id)')
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_active_source ON source_runs(source) WHERE state IN ('queued','running')")
+    con.execute('''CREATE TABLE IF NOT EXISTS source_cooldowns (
+        source TEXT PRIMARY KEY, until TEXT NOT NULL)''')
+    con.execute('''CREATE TABLE IF NOT EXISTS notices (
+        lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE, kind TEXT NOT NULL, state TEXT NOT NULL,
+        started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(lead_id,kind))''')
+
+
+class Background:
+    def __init__(self, store, scan):
+        self.store, self.scan = store, scan
+        self.stop = threading.Event()
+        self.threads = []
+
+    def enqueue(self, payload, *, due=False):
+        group = uuid4().hex
+        busy = []
+        with self.store.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            for source in payload['sources']:
+                if con.execute('SELECT 1 FROM source_cooldowns WHERE source=? AND until>CURRENT_TIMESTAMP', (source,)).fetchone():
+                    busy.append(source)
+                    continue
+                if due and con.execute('''SELECT 1 FROM source_runs WHERE source=? AND
+                        finished_at > datetime('now', ?) LIMIT 1''', (source, f'-{interval(source)} seconds')).fetchone():
+                    continue
+                cursor = con.execute('INSERT OR IGNORE INTO source_runs(group_id,source,payload) VALUES(?,?,?)',
+                                     (group, source, json.dumps({**payload, 'sources':[source]}, ensure_ascii=False)))
+                if not cursor.rowcount:
+                    busy.append(source)
+        return {'id':group, 'busy':busy}
+
+    def status(self, group):
+        with self.store.connect() as con:
+            rows = con.execute('SELECT source,state,result FROM source_runs WHERE group_id=? ORDER BY id', (group,)).fetchall()
+        return {'done':all(r['state'] in ('finished','failed') for r in rows),
+                'items':[{'source':r['source'],'state':r['state'],**json.loads(r['result'])} for r in rows]}
+
+    def step(self):
+        with self.store.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            con.execute("UPDATE source_runs SET state='queued',started_at=NULL WHERE state='running' AND started_at<=datetime('now','-20 minutes')")
+            row = con.execute('''UPDATE source_runs SET state='running',started_at=CURRENT_TIMESTAMP WHERE id=
+                (SELECT id FROM source_runs WHERE state='queued' ORDER BY id LIMIT 1) RETURNING *''').fetchone()
+        if not row:
+            return False
+        try:
+            def progress(counts):
+                with self.store.connect() as con:
+                    con.execute("UPDATE source_runs SET result=? WHERE id=? AND state='running' AND started_at=?",
+                                (json.dumps(counts),row['id'],row['started_at']))
+            result = self.scan(self.store, json.loads(row['payload']), on_progress=progress)['items'][0]
+        except Exception as error:
+            result = {'source':row['source'], 'error':type(error).__name__}
+        state = 'failed' if result.get('error') else 'finished'
+        if state == 'failed':
+            LOG.warning('Source %s: %s', row['source'], result['error'])
+        with self.store.connect() as con:
+            con.execute('UPDATE source_runs SET state=?,finished_at=CURRENT_TIMESTAMP,result=? WHERE id=? AND started_at=?',
+                        (state,json.dumps(result, ensure_ascii=False),row['id'],row['started_at']))
+            delay = result.get('retry_after_seconds')
+            if type(delay) is int and delay > 0:
+                con.execute('''INSERT INTO source_cooldowns(source,until) VALUES(?,datetime('now',?))
+                    ON CONFLICT(source) DO UPDATE SET until=max(until,excluded.until)''', (row['source'], f'+{delay} seconds'))
+        return True
+
+    def worker(self):
+        while not self.stop.is_set():
+            try:
+                if not self.step():
+                    self.stop.wait(1)
+            except Exception:
+                LOG.warning('Ошибка фонового сборщика')
+                self.stop.wait(5)
+
+    def scheduler(self):
+        while not self.stop.is_set():
+            try:
+                ids = [source for source in selected('RADAR_POLL_SOURCES') if source in LABELS]
+                if ids and flag('RADAR_MVP_ENABLED'):
+                    self.enqueue({'sources':ids, 'filters':{'required':os.getenv('RADAR_POLL_REQUIRED') or '1С'},
+                                  'limit':number('RADAR_POLL_LIMIT', 10, 1, 30), 'auto_pipeline':True}, due=True)
+                directory = os.getenv('RADAR_DAILY_BACKUP_DIR', '').strip()
+                if directory:
+                    target = Path(directory) / f"radar-{datetime.now(timezone.utc).date().isoformat()}.sqlite3"
+                    if not target.exists():
+                        backup(self.store, target)
+                if flag('RADAR_MVP_ENABLED'):
+                    notifications.step(self.store)
+            except Exception:
+                LOG.warning('Ошибка планировщика источников')
+            self.stop.wait(10)
+
+    def start(self):
+        if self.threads:
+            return
+        for fn in [self.scheduler] + [self.worker]*number('RADAR_SOURCE_WORKERS', 3, 1, 6):
+            thread = threading.Thread(target=fn, daemon=True, name='radar-' + fn.__name__)
+            thread.start()
+            self.threads.append(thread)
+
+
+def interval(source):
+    default = 1200 if source in ('weblancer','freelance_ru') else 600 if source in ('hh','fl','1clancer') else 300
+    return number('RADAR_POLL_' + source.upper() + '_SECONDS', default, 60, 86400)
+
+
+def backup(store, target):
+    target = Path(target).resolve()
+    if target.exists() or target == store.path.resolve():
+        raise ValueError('Укажите новый путь для резервной копии')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open('xb'):
+        pass
+    try:
+        with store.connect() as source:
+            destination = sqlite3.connect(target)
+            try:
+                source.backup(destination)
+            finally:
+                destination.close()
+    except Exception:
+        target.unlink(missing_ok=True)
+        raise
+    return target

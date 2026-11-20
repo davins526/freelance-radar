@@ -17,9 +17,10 @@ from . import fl
 from .core import normalize_vacancy, plain_text
 from .hh import HHClient, HHError, collect_rss
 from .rss import RSSError
-from .transport import NETWORK_ERRORS, network_message, read_response
+from .transport import NETWORK_ERRORS, network_message, read_response, retry_after
 from .marketplaces import collect_freelance_ru, collect_weblancer
 from .search import DEFAULT_FL_FILTERS, PROJECT_FORMAT, SMALL_PROJECT, build_query, matches_budget, split_terms, text_matcher
+from .settings import flag
 
 LABELS = {'fl': 'FL.ru', '1clancer': '1CLancer', 'freelancehunt': 'Freelancehunt',
           'hh': 'HeadHunter', 'superjob': 'SuperJob', 'weblancer': 'Weblancer',
@@ -341,7 +342,7 @@ def iter_hh(queries, limit, *, project_only=False, client_factory=None):
 def collect(source, options: SearchOptions, client_factory=None):
     if source == 'hh':
         query = build_query(options.required, options.any_words, options.excludes)
-        leads = iter_hh([query], 30, project_only=True, client_factory=client_factory)
+        leads = iter_hh([query], 30, project_only=not flag('RADAR_MVP_ENABLED'), client_factory=client_factory)
     elif source == 'superjob':
         leads = collect_superjob(options.required, options.match)
     elif source == 'freelancehunt':
@@ -360,20 +361,32 @@ def collect(source, options: SearchOptions, client_factory=None):
         leads = collect_openradar(options)
     else:
         raise ValueError('Неизвестная площадка')
+    if flag('RADAR_MVP_ENABLED'):
+        # UI filters are not rejection decisions in the commercial intake.
+        return islice(leads, options.limit)
     return islice((lead for lead in leads if lead['project_type'] == PROJECT_FORMAT
             and (not options.small_only or lead['complexity'] == SMALL_PROJECT)
             and (source in ('hh', 'superjob') or matches_budget(lead, options.minimum, options.maximum, options.currency))), options.limit)
 
 
-def collect_selected(selected, inputs, client_factory=None, consume=list):
+def collect_selected(selected, inputs, client_factory=None, consume=None):
     """Yield each collector's result immediately, in completion order."""
     def run(source):
         try:
-            return source, consume(collect(source, inputs, client_factory)), ''
+            leads = collect(source, inputs, client_factory)
+            return source, (consume(source, leads) if consume else list(leads)), '', None
         except (SourceError, HHError, RSSError, ValueError) as error:
-            return source, [], str(error)
+            cause = error.__cause__
+            delay = None
+            if isinstance(cause, HTTPError):
+                delay = retry_after((cause.headers or {}).get('Retry-After'))
+                if cause.code == 429 and delay is None:
+                    delay = 300
+            if delay is None and isinstance(cause, NETWORK_ERRORS) and not isinstance(cause, HTTPError):
+                delay = 60
+            return source, None, str(error), delay
         except (TypeError, AttributeError, OverflowError):
-            return source, [], f'{LABELS[source]}: ответ API в неожиданном формате.'
+            return source, None, f'{LABELS[source]}: ответ API в неожиданном формате.', None
 
     with ThreadPoolExecutor(max_workers=len(selected)) as pool:
         futures = [pool.submit(run, source) for source in selected]

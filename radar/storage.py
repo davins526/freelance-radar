@@ -6,11 +6,13 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
-from radar import crm
+from radar import crm, dedup, background
 from radar.search import PROJECT_FORMAT, SMALL_PROJECT
 from radar.sources import canonical_link, telegram_lead
+from radar.settings import flag, number
+from radar.dossier import commercial
 
-JSON_FIELDS = ('config_names', 'reasons', 'risks', 'questions', 'ai_analysis')
+JSON_FIELDS = ('config_names', 'reasons', 'risks', 'questions', 'ai_analysis', 'qualification', 'dossier')
 JOB_TIMEOUT = '-10 minutes'
 
 class Store:
@@ -62,6 +64,12 @@ class Store:
             con.execute('CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(score DESC)')
             con.execute('CREATE INDEX IF NOT EXISTS idx_leads_status ON leads(status)')
             crm.setup(con)
+            dedup.setup(con)
+            background.setup(con)
+            con.execute('''CREATE TABLE IF NOT EXISTS commercial_events (
+                id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, rub_minor INTEGER, minutes INTEGER, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )''')
 
     @staticmethod
     def unpack(row: sqlite3.Row | None):
@@ -70,9 +78,9 @@ class Store:
         out = dict(row)
         for key in JSON_FIELDS:
             try:
-                out[key] = json.loads(out.get(key) or ('{}' if key == 'ai_analysis' else '[]'))
+                out[key] = json.loads(out.get(key) or ('{}' if key in ('ai_analysis', 'qualification', 'dossier') else '[]'))
             except (ValueError, TypeError):
-                out[key] = {} if key == 'ai_analysis' else []
+                out[key] = {} if key in ('ai_analysis', 'qualification', 'dossier') else []
         configs = out.pop('verified_configs')
         out['classification_verified'] = configs is not None
         if configs is not None:
@@ -81,6 +89,8 @@ class Store:
         out['favorite'] = bool(out.get('favorite'))
         out['demo'] = bool(out.get('demo'))
         out['description_excerpt'] = bool(out.get('description_excerpt'))
+        if out['route'] or out['dossier']:
+            out['commercial'] = commercial(out)
         return out
 
     def save(self, lead: dict[str, Any]) -> int:
@@ -114,6 +124,7 @@ class Store:
                     ORDER BY (source='openradar' OR external_id LIKE 'manual-%'),id LIMIT 1''',
                     (url, manual or lead['source'] == 'openradar')).fetchone()
             if prev is not None and excerpt and not prev['description_excerpt']:
+                self._record_alias(con, lead, prev['id'])
                 con.execute('UPDATE leads SET last_seen=CURRENT_TIMESTAMP WHERE id=?', (prev['id'],))
                 if classify:
                     self._queue_classification(con, prev['id'])
@@ -122,6 +133,7 @@ class Store:
                 return int(prev['id']), 'existing'
             same_identity = prev is None or (prev['source'], prev['external_id']) == (lead['source'], lead['external_id'])
             if not same_identity and (manual or lead['source'] == 'openradar'):
+                self._record_alias(con, lead, prev['id'])
                 con.execute('UPDATE leads SET last_seen=CURRENT_TIMESTAMP WHERE id=?', (prev['id'],))
                 if classify:
                     self._queue_classification(con, prev['id'])
@@ -157,16 +169,25 @@ class Store:
                         self._archive_analysis(con, dict(prev), prev['ai_analysis'], prev['ai_model'])
                     con.execute('''UPDATE leads SET content_revision=content_revision+1,
                         pipeline_state='unprocessed', ai_analysis='{}', ai_model='', ai_updated='',
-                        analysis_hash='', draft_text='', task_type='', verified_configs=NULL, reply=? WHERE id=?''', (lead['reply'],lead_id))
+                        analysis_hash='', draft_text='', task_type='', verified_configs=NULL,
+                        qualification='{}', route='', dossier='{}', commercial_rank=NULL, reply=? WHERE id=?''', (lead['reply'],lead_id))
                 current = self._publication(con, lead_id)
                 changed = [key for key in old if current[key] != old[key]]
                 if changed:
                     self._snapshot(con, lead_id, current)
                     crm.add_event(con,lead_id,'source_updated' if technical else 'publication_metadata_updated',
                                   {'fields':changed})
+                    if not technical and prev['route']:
+                        self._update_rank(con,lead_id)
                 outcome = 'updated' if changed else 'existing'
             if prev is None:
                 self._snapshot(con, lead_id, self._publication(con, lead_id))
+            if not lead.get('demo'):
+                dedup.record_alias(con, lead, lead_id)
+                indexed = dict(con.execute('SELECT * FROM leads WHERE id=?', (lead_id,)).fetchone())
+                master = dedup.index(con, indexed)
+                if master is not None:
+                    crm.add_event(con, lead_id, 'publication_linked', {'master_id':master})
             if classify:
                 self._queue_classification(con, lead_id)
             if auto_pipeline:
@@ -176,6 +197,19 @@ class Store:
     @staticmethod
     def _publication(con, lead_id):
         return crm.publication(dict(con.execute('SELECT * FROM leads WHERE id=?', (lead_id,)).fetchone()))
+
+    @staticmethod
+    def _record_alias(con, lead, lead_id):
+        if lead.get('demo'):
+            return
+        dedup.record_alias(con, lead, lead_id)
+        previous = con.execute('''SELECT payload FROM publication_versions WHERE lead_id=? AND
+             json_extract(payload,'$.source')=? AND json_extract(payload,'$.external_id')=? ORDER BY id DESC LIMIT 1''',
+             (lead_id, lead['source'], lead['external_id'])).fetchone()
+        payload = crm.publication(lead)
+        payload['description_excerpt'] = int(bool(payload['description_excerpt']))
+        if not previous or json.loads(previous[0]) != payload:
+            Store._snapshot(con, lead_id, payload)
 
     @staticmethod
     def _snapshot(con, lead_id, payload):
@@ -193,9 +227,28 @@ class Store:
                 f'SELECT * FROM {table} WHERE lead_id=? ORDER BY id DESC LIMIT 100', (lead_id,))]
                     for table, field in (('publication_versions', 'payload'), ('analysis_history', 'result'))}
 
+    @classmethod
+    def _update_rank(cls, con, lead_id):
+        row = cls.unpack(con.execute('SELECT * FROM leads WHERE id=?', (lead_id,)).fetchone())
+        analysis = row.get('commercial', {})
+        con.execute('UPDATE leads SET commercial_rank=? WHERE id=?',
+                    (0 if analysis.get('expired') else analysis.get('attractiveness'), lead_id))
+
     def list(self, search='', status='all', config='all', sort='score', only_fav=False,
-             *, source='all', project_only=False, small_only=False, format_filter='', task_type='all', limit=500, offset=0):
+             *, source='all', project_only=False, small_only=False, format_filter='', task_type='all', limit=500, offset=0,
+             route=None, include_duplicates=True, live_only=False):
         conditions=[]; args=[]
+        if route in ('KEEP', 'REVIEW', 'REJECT'):
+            conditions.append('route=?'); args.append(route)
+        elif route == 'feed':
+            conditions.append("route<>'REJECT'")
+        if not include_duplicates and source == 'all':
+            conditions.append('''NOT EXISTS(SELECT 1 FROM lead_identity i JOIN leads m ON m.id=i.master_id
+                WHERE i.lead_id=leads.id AND i.master_id<>i.lead_id
+                AND (m.route=leads.route OR (m.route IN ('','KEEP','REVIEW') AND leads.route=''))
+                AND (m.pipeline_state='ready' OR leads.pipeline_state<>'ready'))''')
+        if live_only:
+            conditions.append('demo=0')
         if search.strip():
             conditions.append('(instr(fold(title), ?) OR instr(fold(employer), ?) OR instr(fold(description), ?))')
             q = search.strip()[:120].casefold().replace('ё', 'е')
@@ -203,7 +256,7 @@ class Store:
         if status in crm.STATUSES:
             conditions.append('status=?');args.append(status)
         elif status == 'promising':
-            conditions.append('score>=60')
+            conditions.append("(route='KEEP' OR (route='' AND score>=60))")
         elif status == 'contacts':
             conditions.append("(status IN ('contacted','client','failed_interview','no_response','applied') OR EXISTS ("
                               "SELECT 1 FROM interactions WHERE lead_id=leads.id AND kind<>'note'))")
@@ -231,7 +284,7 @@ class Store:
             conditions.append("source IN ('hh','superjob','habr_career') AND project_type<>?")
             args.append(PROJECT_FORMAT)
         published = "julianday(CASE WHEN substr(published_at,-5,1) IN ('+','-') THEN substr(published_at,1,length(published_at)-2)||':'||substr(published_at,-2) ELSE published_at END)"
-        order = {'score': 'score DESC,id DESC', 'newest': f'{published} DESC,id DESC',
+        order = {'score': 'COALESCE(commercial_rank,score) DESC,id DESC', 'newest': f'{published} DESC,id DESC',
                  'oldest': f'{published} IS NULL,{published},id'}.get(sort, 'score DESC,id DESC')
         with self.connect() as con:
             con.create_function('fold', 1, lambda value: value.casefold().replace('ё', 'е'))
@@ -242,6 +295,26 @@ class Store:
     def get(self,lead_id:int):
         with self.connect() as con:
             return self.unpack(con.execute('SELECT * FROM leads WHERE id=?',(lead_id,)).fetchone())
+
+    def provenance(self, lead_id):
+        with self.connect() as con:
+            master = con.execute('SELECT master_id FROM lead_identity WHERE lead_id=?', (lead_id,)).fetchone()
+            master_id = master[0] if master else lead_id
+            rows = con.execute('''SELECT id,source,external_id,url,published_at FROM leads WHERE id=? OR id IN
+                (SELECT lead_id FROM lead_identity WHERE master_id=?) ORDER BY id''', (master_id,master_id)).fetchall()
+            sources = {(row['source'],row['external_id']):dict(row) for row in rows}
+            for row in con.execute('''SELECT DISTINCT a.source,a.external_id,a.lead_id FROM publication_aliases a
+                 WHERE a.lead_id=? OR a.lead_id IN (SELECT lead_id FROM lead_identity WHERE master_id=?)''', (master_id,master_id)):
+                key = (row['source'], row['external_id'])
+                if key not in sources:
+                    payload = con.execute('''SELECT payload FROM publication_versions WHERE lead_id=? AND
+                       json_extract(payload,'$.source')=? AND json_extract(payload,'$.external_id')=? ORDER BY id DESC LIMIT 1''',
+                       (row['lead_id'],*key)).fetchone()
+                    item = json.loads(payload[0]) if payload else {}
+                    sources[key] = {'id':row['lead_id'], 'source':key[0], 'external_id':key[1], 'url':item.get('url'), 'published_at':item.get('published_at')}
+            candidates = con.execute('''SELECT CASE WHEN lead_id=? THEN candidate_id ELSE lead_id END AS id,reason
+                       FROM duplicate_candidates WHERE lead_id=? OR candidate_id=? LIMIT 20''', (lead_id,lead_id,lead_id)).fetchall()
+            return {'master_id':master_id, 'publications':list(sources.values()), 'duplicate_candidates':[dict(r) for r in candidates]}
 
     def modify(self,lead_id,field,value):
         if field not in ('status','favorite'):
@@ -293,6 +366,16 @@ class Store:
     def organization(self,org_id):
         with self.connect() as con:
             row=con.execute('SELECT * FROM organizations WHERE id=?',(org_id,)).fetchone()
+            if not row:
+                return None
+            return {**dict(row), 'facts': [{**dict(f), 'value':json.loads(f['value'])} for f in con.execute(
+                'SELECT field,value,source_url,verifier,verified_at FROM organization_facts WHERE organization_id=?', (org_id,))]}
+
+    def cached_employer(self, org_id):
+        with self.connect() as con:
+            row = con.execute('''SELECT organization_id AS id FROM organization_facts WHERE organization_id=? AND
+                julianday(verified_at) >= julianday('now',?) AND verifier='hh' LIMIT 1''',
+                (org_id, f'-{number("RADAR_ENRICH_TTL_HOURS", 168, 1, 720)} hours')).fetchone()
             return dict(row) if row else None
 
     def set_organization(self,org_id,updates):
@@ -325,6 +408,8 @@ class Store:
                                 (canonical,org_id))
                     moved=con.execute('SELECT id FROM leads WHERE organization_id=?',(org_id,)).fetchall()
                     con.execute('UPDATE leads SET organization_id=? WHERE organization_id=?',(canonical,org_id))
+                    con.execute('''INSERT OR IGNORE INTO organization_facts
+                        SELECT ?,field,value,source_url,verifier,verified_at FROM organization_facts WHERE organization_id=?''', (canonical,org_id))
                     con.execute('DELETE FROM organizations WHERE id=?',(org_id,))
                     for lead in moved:
                         crm.add_event(con,lead['id'],'organization_merged',{'canonical_id':canonical,'inn':updates['inn']},'user')
@@ -333,9 +418,23 @@ class Store:
             con.execute('UPDATE organizations SET '+','.join(k+'=?' for k in cols)+
                         ",verified_at=?, enriched_at=? WHERE id=?",
                         [*updates.values(),crm.utcnow(),crm.utcnow(),org_id])
+            self._organization_facts(con,org_id,updates,'manual',updates.get('source_url') or '')
             for lead in con.execute('SELECT id FROM leads WHERE organization_id=?',(org_id,)).fetchall():
                 crm.add_event(con,lead['id'],'organization_verified',{'updated_fields':cols},'user')
             return org_id
+
+    @staticmethod
+    def _organization_facts(con, org_id, fields, verifier, url):
+        for key, value in fields.items():
+            if key == 'source_url':
+                continue
+            if value is None or value == '':
+                con.execute('DELETE FROM organization_facts WHERE organization_id=? AND field=? AND verifier=?', (org_id,key,verifier))
+                continue
+            con.execute('''INSERT INTO organization_facts VALUES(?,?,?,?,?,?)
+                ON CONFLICT(organization_id,field,verifier) DO UPDATE SET value=excluded.value,
+                source_url=excluded.source_url,verified_at=excluded.verified_at''',
+                (org_id,key,json.dumps(value,ensure_ascii=False),url,verifier,crm.utcnow()))
 
     @staticmethod
     def write_employer(con,lead,employer_data):
@@ -348,7 +447,9 @@ class Store:
             source_url=CASE WHEN source_url='' THEN ? ELSE source_url END,
             enriched_at=CURRENT_TIMESTAMP WHERE id=?''',
             (name,name,website,website,hh_url,lead['organization_id']))
-        crm.add_event(con,lead['id'],'employer_enriched',{'source':'hh','fields':['name','website','source_url']})
+        facts = {key:value for key,value in (('name',name),('website',website)) if value}
+        Store._organization_facts(con,lead['organization_id'],facts,'hh',hh_url or f"https://api.hh.ru/employers/{lead['employer_id']}")
+        crm.add_event(con,lead['id'],'employer_enriched',{'source':'hh','fields':list(facts)})
 
     def add_interaction(self,lead_id,kind,note):
         if kind not in ('note','message','call','meeting','email','proposal','other'):
@@ -366,6 +467,39 @@ class Store:
         with self.connect() as con:
             rows=con.execute('SELECT * FROM lead_events WHERE lead_id=? ORDER BY id DESC LIMIT 150',(lead_id,)).fetchall()
         return [{**dict(r),'details':json.loads(r['details'])} for r in rows]
+
+    def commercial_event(self, lead_id, kind, rub_minor=None, minutes=None):
+        if kind not in ('sent','response','won','payment','cost','time'):
+            raise ValueError('Неизвестное коммерческое событие')
+        if (kind in ('payment','cost') and (type(rub_minor) is not int or not 0 < rub_minor <= 10**11)
+                or kind not in ('payment','cost') and rub_minor is not None
+                or kind == 'time' and (type(minutes) is not int or not 0 < minutes <= 100000)
+                or kind != 'time' and minutes is not None):
+            raise ValueError('Укажите сумму в копейках или длительность в минутах для соответствующего события')
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            if not con.execute('SELECT 1 FROM leads WHERE id=? AND demo=0', (lead_id,)).fetchone():
+                return None
+            cur = con.execute('INSERT INTO commercial_events(lead_id,kind,rub_minor,minutes) VALUES(?,?,?,?)',
+                              (lead_id,kind,rub_minor,minutes))
+            crm.add_event(con,lead_id,'commercial_'+kind,{'rub_minor':rub_minor,'minutes':minutes},'user')
+            return cur.lastrowid
+
+    def outcome_summary(self):
+        with self.connect() as con:
+            rows = con.execute("""SELECT kind,COUNT(*) AS events,COUNT(DISTINCT lead_id) AS leads,
+                  COALESCE(SUM(rub_minor),0) AS rub_minor,COALESCE(SUM(minutes),0) AS minutes
+                  FROM commercial_events WHERE at>=datetime('now','-7 days') GROUP BY kind""").fetchall()
+        return {'period_days': 7, 'events': {r['kind']:{k:r[k] for k in ('events','leads','rub_minor','minutes')} for r in rows}}
+
+    def save_generated_draft(self, lead_id, version, draft, model):
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT * FROM leads WHERE id=?', (lead_id,)).fetchone()
+            if not row or not crm.matches_version(version, dict(row)):
+                return False
+            self.write_draft(con, lead_id, draft, model)
+            return True
 
     @staticmethod
     def _queue_classification(con, lead_id):
@@ -385,11 +519,30 @@ class Store:
             con.execute('BEGIN IMMEDIATE')
             return self._queue_pipeline(con, lead_id, force)
 
+    def queue_deep(self, lead_id):
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT * FROM leads WHERE id=?', (lead_id,)).fetchone()
+            if not row:
+                return None
+            version = crm.version_key(dict(row))
+            existing = con.execute('''SELECT id,status FROM processing_jobs WHERE lead_id=?
+                AND (version_key=? OR version_key LIKE ?) AND
+                (stage='deep' OR (stage='qualify' AND status IN ('queued','running'))) ORDER BY id DESC LIMIT 1''',
+                (lead_id,version,version+':%')).fetchone()
+            if existing:
+                return {**dict(existing),'created':False}
+            job = crm.add_job(con,lead_id,'deep',version)
+            con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?", (lead_id,))
+            crm.add_event(con,lead_id,'pipeline_queued',{'job_id':job['id'],'stage':'deep'},'user')
+            return job
+
     @staticmethod
     def _queue_pipeline(con, lead_id, force=False):
             lead=con.execute('SELECT * FROM leads WHERE id=?',(lead_id,)).fetchone()
             if not lead:return None
             version=crm.version_key(dict(lead))
+            stage = 'qualify' if flag('RADAR_MVP_ENABLED') and not lead['demo'] else 'analyze'
             active=con.execute('''SELECT id,status FROM processing_jobs WHERE lead_id=? AND stage<>'classify'
                 AND status IN ('queued','running')
                 AND (version_key=? OR version_key LIKE ?) ORDER BY id DESC LIMIT 1''',
@@ -399,12 +552,12 @@ class Store:
             if force:
                 version += ':'+uuid4().hex
             else:
-                previous=con.execute('''SELECT id,status FROM processing_jobs WHERE lead_id=? AND stage='analyze'
+                previous=con.execute('''SELECT id,status FROM processing_jobs WHERE lead_id=? AND stage=?
                     AND (version_key=? OR version_key LIKE ?) ORDER BY id DESC LIMIT 1''',
-                    (lead_id,version,version+':%')).fetchone()
+                    (lead_id,stage,version,version+':%')).fetchone()
                 if previous:
                     return {**dict(previous),'created':False}
-            job=crm.add_job(con,lead_id,'analyze',version)
+            job=crm.add_job(con,lead_id,stage,version)
             if job['created']:
                 con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?",(lead_id,))
                 crm.add_event(con,lead_id,'pipeline_queued',{'job_id':job['id']})
@@ -431,7 +584,7 @@ class Store:
                 if job['stage'] != 'classify' and crm.matches_version(job['version_key'],dict(lead)):
                     con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?",(job['lead_id'],))
                     crm.add_event(con,job['lead_id'],'job_recovered',{'stage':job['stage'],'job_id':job['id']})
-            row=con.execute("SELECT * FROM processing_jobs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            row=con.execute("SELECT * FROM processing_jobs WHERE status='queued' AND (available_at IS NULL OR available_at <= CURRENT_TIMESTAMP) ORDER BY id LIMIT 1").fetchone()
             if not row:return None
             claimed=con.execute('''UPDATE processing_jobs SET status='running',attempts=attempts+1,
                 started_at=CURRENT_TIMESTAMP WHERE id=? RETURNING *''',(row['id'],)).fetchone()
@@ -440,7 +593,7 @@ class Store:
                 con.execute("UPDATE leads SET pipeline_state='processing' WHERE id=?",(row['lead_id'],))
             return dict(claimed)
 
-    def finish_job(self,job,success,error='',result=None):
+    def finish_job(self,job,success,error='',result=None,retry_delay=None):
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
             active=con.execute('''SELECT 1 FROM processing_jobs WHERE id=? AND lead_id=?
@@ -451,6 +604,13 @@ class Store:
             lead=dict(con.execute('SELECT * FROM leads WHERE id=?',(job['lead_id'],)).fetchone())
             is_current=crm.matches_version(job['version_key'],lead)
             status=('completed' if success else 'failed') if is_current else 'skipped_stale'
+            if status == 'failed' and retry_delay is not None and job['attempts'] <= number('RADAR_MAX_RETRIES', 2, 0, 5):
+                con.execute("UPDATE processing_jobs SET status='queued',started_at=NULL,error=?,available_at=datetime('now',?) WHERE id=?",
+                            (error[:200], f'+{retry_delay} seconds', job['id']))
+                if job['stage'] != 'classify':
+                    con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?", (job['lead_id'],))
+                crm.add_event(con, job['lead_id'], 'job_retry_scheduled', {'stage':job['stage'], 'delay':retry_delay})
+                return 'retry_scheduled'
             if status=='completed':
                 if job['stage']=='classify':
                     con.execute('UPDATE leads SET task_type=?, verified_configs=? WHERE id=?',
@@ -461,14 +621,35 @@ class Store:
                     self.write_enrichment(con,lead,result.get('employer'),result.get('skip_details'))
                 elif job['stage']=='draft':
                     self.write_draft(con,job['lead_id'],result['draft'],result['model'])
+                elif job['stage']=='qualify':
+                    con.execute('UPDATE leads SET qualification=?,route=? WHERE id=?',
+                                (json.dumps(result, ensure_ascii=False), result['route'], job['lead_id']))
+                    if result.get('analyze'):
+                        crm.add_job(con, job['lead_id'], 'deep', job['version_key'])
+                elif job['stage']=='deep':
+                    con.execute("UPDATE leads SET dossier=?,route=CASE WHEN route='' THEN 'REVIEW' ELSE route END WHERE id=?",
+                                (json.dumps({**result['dossier'], 'model':result['model']}, ensure_ascii=False), job['lead_id']))
+                    self._archive_analysis(con, lead, json.dumps(result['dossier'], ensure_ascii=False), result['model'])
+                    if result.get('enrich'):
+                        crm.add_job(con, job['lead_id'], 'enrich', job['version_key'] + ':mvp')
+                if job['stage'] in ('qualify','deep'):
+                    self._update_rank(con,job['lead_id'])
+            if status == 'failed' and job['stage'] == 'qualify':
+                con.execute('UPDATE leads SET route=?,qualification=? WHERE id=?',
+                            ('REVIEW', json.dumps({'route':'REVIEW','reason':error[:200]}, ensure_ascii=False), job['lead_id']))
             con.execute('''UPDATE processing_jobs SET status=?,error=?,finished_at=CURRENT_TIMESTAMP
                            WHERE id=?''',(status,error[:1500] if status=='failed' else '',job['id']))
-            if success and is_current and job['stage'] in ('analyze','enrich'):
+            if success and is_current and job['stage'] in ('analyze','enrich') and not job['version_key'].endswith(':mvp'):
                 next_stage='enrich' if job['stage']=='analyze' else 'draft'
                 crm.add_job(con,job['lead_id'],next_stage,job['version_key'])
             if is_current and job['stage'] != 'classify':
+                terminal = (job['stage'] == 'draft' or job['stage'] == 'deep' and not (result or {}).get('enrich') or
+                            job['stage'] == 'enrich' and job['version_key'].endswith(':mvp'))
+                state = 'ready' if terminal else 'queued'
+                if job['stage'] == 'qualify' and not (result or {}).get('analyze'):
+                    state = 'rejected' if (result or {}).get('route') == 'REJECT' else 'review'
                 con.execute('UPDATE leads SET pipeline_state=? WHERE id=?',
-                            ('ready' if success and job['stage']=='draft' else 'failed' if not success else 'queued',job['lead_id']))
+                            (state if success else 'failed',job['lead_id']))
             crm.add_event(con,job['lead_id'],'job_'+status,
                           {'stage':job['stage'],'job_id':job['id'],'error':error[:200] if status=='failed' else ''})
             return status
@@ -490,11 +671,39 @@ class Store:
                 (row['lead_id'],row['id'],version,version+':%')).fetchone()
             if newer and row['stage'] != 'classify':
                 raise ValueError('Для объявления уже запущена более новая обработка')
-            con.execute("UPDATE processing_jobs SET status='queued',error='',started_at=NULL,finished_at=NULL WHERE id=?",(job_id,))
+            con.execute("UPDATE processing_jobs SET status='queued',error='',started_at=NULL,finished_at=NULL,available_at=NULL WHERE id=?",(job_id,))
             if row['stage'] != 'classify':
                 con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?",(row['lead_id'],))
             crm.add_event(con,row['lead_id'],'job_retried',{'job_id':job_id,'stage':row['stage']},'user')
             return {'id':job_id,'status':'queued'}
+
+    def cached_result(self, stage, key):
+        with self.connect() as con:
+            row = con.execute('SELECT result FROM model_results WHERE stage=? AND cache_key=?', (stage,key)).fetchone()
+            return json.loads(row[0]) if row else None
+
+    def reserve_model_call(self, stage):
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            used = con.execute("SELECT COUNT(*) FROM model_calls WHERE called_at>=datetime('now','start of day')").fetchone()[0]
+            if used >= number('RADAR_DAILY_MODEL_CALLS', 30, 0, 1000):
+                return False
+            con.execute('INSERT INTO model_calls(stage) VALUES(?)', (stage,))
+            return True
+
+    def model_cooldown(self, stage, delay=None):
+        with self.connect() as con:
+            if delay is not None:
+                con.execute('''INSERT INTO model_cooldowns(stage,until) VALUES(?,datetime('now',?))
+                    ON CONFLICT(stage) DO UPDATE SET until=max(until,excluded.until)''', (stage,f'+{delay} seconds'))
+            row = con.execute('''SELECT CAST(strftime('%s',until)-strftime('%s','now') AS INTEGER)
+                FROM model_cooldowns WHERE stage=? AND until>CURRENT_TIMESTAMP''', (stage,)).fetchone()
+            return row[0] if row else 0
+
+    def cache_result(self, stage, key, model, version, lead_id, result):
+        with self.connect() as con:
+            con.execute('INSERT OR IGNORE INTO model_results(stage,cache_key,model,schema_version,lead_id,result) VALUES(?,?,?,?,?,?)',
+                        (stage,key,model,version,lead_id,json.dumps(result, ensure_ascii=False)))
 
     def delete_demo(self):
         with self.connect() as con:
@@ -514,7 +723,7 @@ class Store:
 
     def stats(self):
         with self.connect() as con:
-            row=con.execute('''SELECT COUNT(*) total, SUM(CASE WHEN score>=60 THEN 1 ELSE 0 END) promising,
+            row=con.execute('''SELECT COUNT(*) total, SUM(CASE WHEN route='KEEP' OR (route='' AND score>=60) THEN 1 ELSE 0 END) promising,
                 SUM(CASE WHEN project_type='Проект / частичная' THEN 1 ELSE 0 END) projects,
                 SUM(CASE WHEN favorite=1 THEN 1 ELSE 0 END) favorites,
                 SUM(CASE WHEN demo=1 THEN 1 ELSE 0 END) demo,
@@ -523,4 +732,11 @@ class Store:
             result['organizations']=con.execute('SELECT COUNT(*) FROM organizations').fetchone()[0]
             result['queued_jobs']=con.execute("SELECT COUNT(*) FROM processing_jobs WHERE status='queued'").fetchone()[0]
             result['classified'] = con.execute("SELECT COUNT(*) FROM leads WHERE verified_configs IS NOT NULL").fetchone()[0]
+            result['publication_versions'] = con.execute('SELECT COUNT(*) FROM publication_versions').fetchone()[0]
+            result['unique_leads'] = con.execute('''SELECT COUNT(*) FROM leads l WHERE demo=0 AND NOT EXISTS
+                (SELECT 1 FROM lead_identity i WHERE i.lead_id=l.id AND i.master_id<>i.lead_id)''').fetchone()[0]
+            result['decisions'] = {r[0]:r[1] for r in con.execute("SELECT route,COUNT(*) FROM leads WHERE route<>'' GROUP BY route")}
+            result['dossiers'] = con.execute("SELECT COUNT(*) FROM leads WHERE dossier<>'{}'").fetchone()[0]
+            result['revision'] = con.execute('SELECT COALESCE(MAX(id),0) FROM lead_events').fetchone()[0]
+            result['outcomes'] = self.outcome_summary()
             return result

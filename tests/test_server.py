@@ -1,10 +1,14 @@
+import io
 import json
+import os
 import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen, Request
 from main import build_handler
 from radar.storage import Store
@@ -32,6 +36,107 @@ class ServerTests(unittest.TestCase):
         with urlopen(req,timeout=4) as r:return r.status,json.load(r)
     def test_01_health(self):
         s,data,_=self.get('/api/health');self.assertEqual(s,200);self.assertTrue(json.loads(data)['ok'])
+
+    def test_marketplace_search_deduplicates_and_filters_orders(self):
+        open_path = '/freelance/1s-programmirovanie-83/pechatnaya-forma-80001/'
+        closed_path = '/freelance/1s-programmirovanie-83/zakrytaya-80002/'
+        html = f'''<article><h2><a href="{open_path}">Печатная форма 1С</a></h2>
+          <span class="text-green-600">300<!-- --> $</span><p>Доработать печатную форму БП</p>
+          <span>20.11.2026</span></article>
+          <article><h2><a href="{closed_path}">Закрытая задача 1С</a></h2>
+          <span>закрыт</span></article>'''.encode()
+        yellow = {'results': [{'code':'Y80001','title':'Выгрузка отчёта',
+                               'description':'Внешняя обработка БП','price':'5000.50'}], 'total':1}
+        radar = [{'id':'80001-copy','type':'gig','title':'Печатная форма 1С',
+                  'text':'Нужен отчёт', 'canonicalUrl':f'https://weblancer.net{open_path}?utm_source=test'},
+                 {'id':'80001-job','type':'job','title':'1С разработчик',
+                  'url':'https://example.org/full-time-80001'}]
+
+        def market_api(request, timeout):
+            host = urlsplit(request.full_url).hostname
+            if host == 'yellowhub.ru':
+                self.assertEqual(request.get_header('Authorization'), 'Bearer test-only')
+            return io.BytesIO(json.dumps(yellow if host == 'yellowhub.ru' else radar).encode())
+
+        with patch.dict(os.environ, {'YELLOWHUB_API_KEY':'test-only'}), \
+             patch('radar.marketplaces.urlopen', return_value=io.BytesIO(html)), \
+             patch('radar.sources.urlopen', side_effect=market_api):
+            _, result = self.post('/api/v1/import/search', {'sources':['openradar','weblancer','yellowhub']})
+        self.assertEqual([row.get('scanned') for row in result['items']], [1, 1, 1])
+        rows = json.loads(self.get('/api/v1/leads?source=weblancer&project=orders')[1])['items']
+        lead, = rows
+        self.assertEqual((lead['salary_from'], lead['currency'], lead['published_at']), (300, 'USD', '2026-11-20'))
+        self.assertEqual(json.loads(self.get('/api/v1/leads?source=openradar')[1])['items'], [])
+        lead, = json.loads(self.get('/api/v1/leads?source=yellowhub')[1])['items']
+        self.assertEqual((lead['salary_from'], lead['url']), (5000.50, 'https://yellowhub.ru/orders/Y80001/'))
+
+    def test_manual_marketplace_source_and_duplicate(self):
+        data = {'title':'Форма 1С', 'description':'Нужна печатная форма',
+                'url':'https://kwork.ru/projects/73123/'}
+        status, first = self.post('/api/leads/import', data)
+        self.assertEqual((status, first['lead']['source']), (201, 'kwork'))
+        status, duplicate = self.post('/api/leads/import', {**data, 'url':data['url']+'?utm_source=test'})
+        self.assertEqual((status, duplicate['id']), (200, first['id']))
+
+    def test_freelance_ru_search_reads_public_orders(self):
+        html = '''<form id="taskFeedForm"><article class="task-card">
+          <a href="/task/view/73124">Выгрузка из 1С</a>
+          <p class="task-card__desc">Внешний отчёт для БП...</p>
+          <div class="task-card__budget"><span>7 000 &#8381;</span> <span>/ заказ</span></div>
+          </article></form>'''.encode()
+
+        attempts = []
+
+        def market_page(request, timeout):
+            self.assertEqual(parse_qs(urlsplit(request.full_url).query)['q'], ['1С'])
+            attempts.append(timeout)
+            if len(attempts) == 1:
+                raise TimeoutError('read timed out')
+            return io.BytesIO(html)
+
+        with patch('radar.marketplaces.urlopen', side_effect=market_page):
+            _, result = self.post('/api/v1/import/search', {'sources':['freelance_ru']})
+        self.assertEqual(result['items'][0]['added'], 1)
+        self.assertEqual(attempts, [8, 12])
+        lead, = json.loads(self.get('/api/v1/leads?source=freelance_ru&project=orders')[1])['items']
+        self.assertEqual((lead['salary_from'], lead['currency']), (7000, 'RUB'))
+        self.assertTrue(lead['description_excerpt'])
+
+    def test_chat_uses_authoritative_lead_fields(self):
+        _, imported = self.post('/api/leads/import', {'title':'Чат: реальное название', 'description':'Описание'})
+        lead_id = imported['id']
+        reply = {'answer':'Подборка', 'recommendations':[
+            {'id':lead_id,'reason':'Подходит','title':'Выдуманное название','salary_from':999},
+            {'id':-1,'reason':'Не существует'}]}
+        with patch('main.CloudAnalyzer.from_environment') as factory:
+            factory.return_value.chat.return_value = json.dumps(reply)
+            _, result = self.post('/api/v1/chat', {'messages':['Топ заказов']})
+        card, = result['recommendations']
+        self.assertEqual((card['id'],card['title'],card['salary_from']), (lead_id,'Чат: реальное название',None))
+
+    def test_analysis_and_consultation_route_to_separate_models(self):
+        _, imported = self.post('/api/leads/import', {'title':'Отчёт 1С', 'description':'Загрузка из Excel'})
+        lead_id = imported['id']
+        calls = []
+
+        def model_response(request, timeout):
+            payload = json.loads(request.data)
+            calls.append((request.full_url, request.get_header('Authorization'), payload['model']))
+            content = '{"summary":"Нужна обработка"}' if len(calls) == 1 else 'Уточните версию 1С.'
+            return io.BytesIO(json.dumps({'choices':[{'message':{'content':content}}]}).encode())
+
+        with patch.dict(os.environ, {'PLUSVIBE_API_KEY':'sk-pv-test', 'OPENROUTER_API_KEY':'test-only',
+                                     'PLUSVIBE_ANALYSIS_MODEL':'deepseek-v4-flash-0731:free',
+                                     'PLUSVIBE_CONSULT_MODEL':'minimax-m2.7:free'}), \
+             patch('radar.ai.urlopen', side_effect=model_response):
+            status = json.loads(self.get('/api/ai/status')[1])
+            self.post(f'/api/leads/{lead_id}/analyze', {})
+            _, consult = self.post(f'/api/v1/leads/{lead_id}/consult', {'question':'Что уточнить?'})
+        self.assertEqual(status, {'provider':'PlusVibe', 'enabled':True, 'model':'deepseek-v4-flash-0731:free',
+                                  'consult_model':'minimax-m2.7:free'})
+        self.assertEqual(calls, [('https://plusvibeapi.ru/v1/chat/completions','Bearer sk-pv-test',model)
+                                 for model in ('deepseek-v4-flash-0731:free','minimax-m2.7:free')])
+        self.assertEqual(consult, {'answer':'Уточните версию 1С.', 'model':'minimax-m2.7:free'})
     def test_02_static_ui(self):
         for path,word in [('/', 'на радаре.'),('/static/app.js','openLead'),('/static/styles.css','Bounded-Black.ttf'),('/static/radar.svg','<svg')]:
             s,data,_=self.get(path);self.assertEqual(s,200);self.assertIn(word,data)
@@ -65,7 +170,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(data['lead']['source'],'manual')
     def test_07_export(self):
         s,text,headers=self.get('/api/export.csv')
-        self.assertEqual(s,200);self.assertIn('1c-leads.csv',headers['Content-Disposition']);self.assertIn('ООО Тест',text)
+        self.assertEqual(s,200);self.assertIn('radar-project-leads.csv',headers['Content-Disposition']);self.assertIn('ООО Тест',text)
         s,text,headers=self.get('/api/export.json');self.assertEqual(s,200);self.assertIsInstance(json.loads(text),list)
     def test_08_demo_workflow(self):
         self.post('/api/demo/seed',{})
@@ -79,6 +184,106 @@ class ServerTests(unittest.TestCase):
     def test_10_bad_url(self):
         with self.assertRaises(HTTPError) as ctx:self.post('/api/leads/import',{'title':'A','description':'B','url':'javascript:alert(1)'})
         self.assertEqual(ctx.exception.code,400)
+
+    def test_fl_rss_import_filters_repeat_and_keep_crm_state(self):
+        xml = '''<rss version="2.0"><channel>
+          <item><title>1C:БП — отчёт (Бюджет: 12 500 ₽)</title>
+            <description><![CDATA[Нужна <b>выгрузка</b> в Excel.]]></description>
+            <link>https://www.fl.ru/projects/912/radar-test.html</link>
+            <pubDate>Fri, 20 Nov 2026 12:00:00 +0300</pubDate></item>
+          <item><title>1С:БП — отчёт (Бюджет: 12 500 ₽)</title>
+            <link>https://fl.ru/projects/912/duplicate.html</link></item>
+          <item><title>1С:БП и Битрикс24 (Бюджет: 20 000 ₽)</title>
+            <link>https://www.fl.ru/projects/913/bitrix.html</link></item>
+          <item><title>1С:БП — форма (Бюджет: 500 ₽)</title>
+            <link>https://www.fl.ru/projects/914/low-budget.html</link></item>
+          <item><title>1С:БП — без цены</title>
+            <link>https://www.fl.ru/projects/915/no-budget.html</link></item>
+        </channel></rss>'''
+        options = {'filters': {'required':'1С', 'any':'БП, РКБ', 'min_budget':1000}, 'auto_pipeline':True}
+        with patch('radar.rss.urlopen', side_effect=lambda *_args, **_kwargs: io.BytesIO(xml.encode())):
+            _, first = self.post('/api/v1/import/fl', options)
+            self.assertEqual(first, {'scanned':1, 'added':1, 'updated':0, 'existing':0})
+            query = urlencode({'source':'fl', 'project':1, 'q':'ОТЧЕТ', 'config':'БП', 'limit':1})
+            result = json.loads(self.get('/api/v1/leads?' + query)[1])
+            self.assertFalse(result['has_more'])
+            lead, = result['items']
+            self.assertEqual(lead['description'], 'Нужна выгрузка в Excel.')
+            self.assertEqual(lead['salary_from'], 12500)
+            self.assertEqual(lead['published_at'], '2026-11-20T09:00:00+00:00')
+            self.post(f'/api/leads/{lead["id"]}/favorite', {'value':True})
+            _, repeated = self.post('/api/v1/import/fl', options)
+            self.assertEqual(repeated, {'scanned':1, 'added':0, 'updated':0, 'existing':1})
+            xml = xml.replace('в Excel.', 'в CSV.')
+            _, updated = self.post('/api/v1/import/fl', options)
+            self.assertEqual(updated, {'scanned':1, 'added':0, 'updated':1, 'existing':0})
+            self.assertTrue(self.store.get(lead['id'])['favorite'])
+
+    def test_fl_rss_rejects_non_feed_response(self):
+        with patch('radar.rss.urlopen', return_value=io.BytesIO(b'<html>offline</html>')):
+            with self.assertRaises(HTTPError) as ctx:
+                self.post('/api/v1/import/fl', {})
+            with ctx.exception as response:
+                self.assertEqual(response.code, 502)
+                self.assertIn('FL.ru', json.load(response)['error'])
+
+    def test_multi_source_search_preserves_success_and_filters_small_orders(self):
+        xml = '''<rss><channel><item><title>БП — печатная форма</title>
+        <description>Добавить два поля</description><link>https://1clancer.ru/offer/taskId=90001</link>
+        <pubDate>Fri, 20 Nov 2026 12:00:00 +0300</pubDate></item></channel></rss>'''
+
+        def fake_rss(request, timeout):
+            if urlsplit(request.full_url).hostname == '1clancer.ru':
+                return io.BytesIO(xml.encode())
+            raise HTTPError(request.full_url, 503, 'unavailable', {}, None)
+
+        data = {'sources':['fl', '1clancer'], 'filters':{'small_only':True}}
+        with patch('radar.rss.urlopen', side_effect=fake_rss):
+            _, result = self.post('/api/v1/import/search', data)
+            self.assertIn('503', result['items'][0]['error'])
+            self.assertEqual(result['items'][1]['added'], 1)
+            _, repeat = self.post('/api/v1/import/search', data)
+            self.assertEqual(repeat['items'][1]['existing'], 1)
+
+        lead, = json.loads(self.get('/api/v1/leads?source=1clancer&project=small')[1])['items']
+        self.assertEqual(lead['url'], 'https://1clancer.ru/task/90001')
+        self.assertIsNone(lead['salary_from'])
+
+    def test_freelancehunt_open_projects_and_budget_currency(self):
+        def project(id_, amount, currency, status=11):
+            return {'id':id_, 'attributes':{'name':'Доработка отчёта 1С', 'status':{'id':status},
+                                          'budget':{'amount':amount, 'currency':currency}},
+                    'links':{'self':{'web':f'https://freelancehunt.com/project/report/{id_}.html'}}}
+
+        def fake_api(request, timeout):
+            page = parse_qs(urlsplit(request.full_url).query)['page[number]'][0]
+            if page == '1':
+                result = {'data':[project(90100, 30000, 'UAH'), project(90101, 300, 'USD')],
+                          'links':{'next':'https://api.freelancehunt.com/v2/projects?page[number]=2'}}
+            else:
+                result = {'data':[project(90102, 3000, 'UAH'), project(90103, 3000, 'UAH', 21)], 'links':{}}
+            return io.BytesIO(json.dumps(result).encode())
+
+        with patch('radar.sources.urlopen', side_effect=fake_api):
+            _, result = self.post('/api/v1/import/search', {'sources':['freelancehunt'],
+                                  'filters':{'min_budget':500, 'max_budget':5000, 'currency':'UAH'}})
+        self.assertEqual(result['items'][0]['added'], 1)
+        lead, = json.loads(self.get('/api/v1/leads?source=freelancehunt')[1])['items']
+        self.assertEqual(lead['external_id'], '90102')
+
+    def test_superjob_search_for_temporary_and_part_time_work(self):
+        def fake_api(request, timeout):
+            work_type = int(parse_qs(urlsplit(request.full_url).query)['type_of_work'][0])
+            self.assertIn(work_type, (7, 13))
+            self.assertEqual(request.get_header('X-api-app-id'), 'test-key')
+            objects = [{'id':91000 + work_type, 'profession':'1С:БП — настройка', 'type_of_work':{'id':work_type},
+                        'work':'Исправить печатную форму', 'link':'https://www.superjob.ru/vakansii/1c.html'},
+                       {'id':91099, 'profession':'Программист 1С', 'type_of_work':{'id':6}}]
+            return io.BytesIO(json.dumps({'objects':objects}).encode())
+
+        with patch.dict(os.environ, {'SUPERJOB_APP_KEY':'test-key'}), patch('radar.sources.urlopen', side_effect=fake_api):
+            _, result = self.post('/api/v1/import/search', {'sources':['superjob']})
+        self.assertEqual(result['items'][0]['added'], 2)
 
 
 if __name__=='__main__':unittest.main()

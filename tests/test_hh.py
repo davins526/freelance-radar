@@ -1,8 +1,10 @@
 import io
 import json
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
-from radar.hh import HHClient, HHError
+from urllib.parse import parse_qs, urlsplit
+from radar.hh import HHClient, HHError, collect_rss
 
 class Response(io.BytesIO):
     pass
@@ -28,6 +30,32 @@ class HHTests(unittest.TestCase):
         c=HHClient('Test/1',opener=fake,pause=0)
         self.assertEqual(c.details('123')['id'],'123')
         self.assertEqual(paths[0],'https://api.hh.ru/vacancies/123')
+    def test_project_search_passes_documented_employment_forms(self):
+        def fake(req, timeout):
+            params = parse_qs(urlsplit(req.full_url).query)
+            self.assertEqual(params['employment_form'], ['PROJECT', 'PART'])
+            return Response(b'{"items":[]}')
+        self.assertEqual(HHClient('Test/1', opener=fake, pause=0).collect(['1С'], project_only=True), [])
+    def test_public_rss_search_without_token(self):
+        rss = '''<rss version="2.0"><channel><item>
+        <pubDate>2026-11-20T12:54:17.383+03:00</pubDate>
+        <title>Программист 1С</title><link>https://hh.ru/vacancy/140001?from=rss</link>
+        <description><![CDATA[<p>Вакансия компании: Пример фирмы</p><p>Регион: Екатеринбург</p>]]></description>
+        </item></channel></rss>'''
+
+        def fake(request, timeout):
+            url = urlsplit(request.full_url)
+            self.assertEqual((url.netloc, url.path), ('hh.ru', '/search/vacancy/rss'))
+            self.assertEqual(parse_qs(url.query)['employment_form'], ['PROJECT', 'PART'])
+            self.assertIsNone(request.get_header('Authorization'))
+            return Response(rss.encode())
+
+        with patch('radar.rss.urlopen', side_effect=fake):
+            lead, = collect_rss(['1С'], project_only=True)
+        self.assertEqual(lead['employer'], 'Пример фирмы')
+        self.assertEqual(lead['published_at'], '2026-11-20T09:54:17.383000+00:00')
+        self.assertEqual(lead['url'], 'https://hh.ru/vacancy/140001')
+        self.assertTrue(lead['description_excerpt'])
     def test_deduplicates_across_queries(self):
         def fake(req,timeout):
             if '?text=' in req.full_url: return Response(b'{"items":[{"id":"1"}]}')

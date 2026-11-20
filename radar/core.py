@@ -5,6 +5,7 @@ import html
 import re
 from datetime import datetime, timezone
 from typing import Any
+from .search import PROJECT_FORMAT, SMALL_PROJECT
 
 CONFIG_PATTERNS = {
     'РКБ / ЖКХ': r'\bркб\b|расч[её]т(?:а)?\s+квартплат|жкх|жилищн[о-]?коммунальн',
@@ -19,12 +20,14 @@ CONFIG_PATTERNS = {
 }
 PROJECT_RE = re.compile(r'разов\w*|проектн\w*|частичн\w*|подработк\w*|гпх\b|по\s+часам|почасов\w*|сдельн\w*|фриланс|отдельн\w*\s+задач\w*|внешн\w*\s+обработк\w*', re.I)
 SIMPLE_RE = re.compile(r'внешн\w*\s+обработк\w*|печатн\w*\s+форм\w*|отч[её]т\w*|выгрузк\w*|загрузк\w*\s+(?:из|в)\s+(?:excel|эксел|csv|txt)|реквизит\w*', re.I)
+SMALL_SCOPE_RE = re.compile(r'\b(?:небольш\w*|прост\w*|точечн\w*)\s+(?:разов\w*\s+)?(?:задач|доработк|правк|проект)\w*', re.I)
 COMPLEX_RE = re.compile(r'erp\b|маркировк\w*|честн\w*\s+знак|еди\w*\s+систем\w*|полном\w*\s+внедрен\w*|миграц\w*\s+всей\s+баз\w*|интеграц\w*\s+с\s+сайтом|архитектор\w*', re.I)
 CUSTOM_RE = re.compile(r'самописн\w*|самопис\w*|нетипов\w*|не\s*типов\w*|собственн\w*\s+конфигурац\w*|конфигурац\w*\s+с\s+нуля', re.I)
 MODIFIED_RE = re.compile(r'типов\w*\s+с\s+доработк\w*|доработанн\w*\s+типов\w*|измен[её]нн\w*\s+типов\w*|снят\w*\s+с\s+поддержк\w*', re.I)
 TYPICAL_RE = re.compile(r'типов\w*\s+конфигурац\w*|конфигурац\w*\s+типов\w*|чист\w*\s+типов\w*', re.I)
 FULL_RE = re.compile(r'полный\s+рабочий\s+день|полная\s+занятость|работа\s+в\s+офисе|5/2\b', re.I)
-ONE_C_RE = re.compile(r'1\s*[сc]\b|\b1c\b|\bркб\b|\bзуп\b|\bунф\b', re.I)
+ONE_C_RE = re.compile(r'(?<!\w)1\s*[сc]\b(?!\s*[-–—:]?\s*(?:битрикс|bitrix))|\b(?:ркб|зуп|унф|упп)\b', re.I)
+ONE_C_SOURCES = {'1clancer', 'weblancer', 'yellowhub'}
 
 
 def plain_text(value: str | None) -> str:
@@ -53,29 +56,28 @@ def normalize_vacancy(data: dict[str, Any], *, demo: bool = False, source: str =
     description = plain_text(str(data.get('description') or data.get('snippet', {}).get('requirement') or '') if isinstance(data.get('snippet'), dict) else str(data.get('description') or ''))
     employer_data = data.get('employer') or {}
     employer = employer_data.get('name', '') if isinstance(employer_data, dict) else str(employer_data)
-    employment_data = data.get('employment') or {}
+    employment_data = data.get('employment_form') or data.get('employment') or {}
     employment = employment_data.get('name', '') if isinstance(employment_data, dict) else str(employment_data)
+    employment_id = str(employment_data.get('id') or '').casefold() if isinstance(employment_data, dict) else ''
     schedule_data = data.get('schedule') or {}
     schedule = schedule_data.get('name', '') if isinstance(schedule_data, dict) else str(schedule_data)
-    salary = data.get('salary') or {}
+    salary = data.get('salary_range') or data.get('salary') or {}
     if not isinstance(salary, dict):
         salary = {}
     text = f'{title} {description} {employment} {schedule}'
-    configs = [name for name, pattern in CONFIG_PATTERNS.items() if re.search(pattern, text, re.I)]
-    kind = configuration_kind(text)
-    is_project = bool(PROJECT_RE.search(text) or data.get('accept_temporary'))
-    is_full = bool(FULL_RE.search(text) or (employment_data.get('id') == 'full' if isinstance(employment_data, dict) else False))
-    is_simple = bool(SIMPLE_RE.search(text))
+    one_c = bool(ONE_C_RE.search(text) or source in ONE_C_SOURCES)
+    configs = [name for name, pattern in CONFIG_PATTERNS.items() if re.search(pattern, text, re.I)] if one_c else []
+    kind = configuration_kind(text) if one_c else 'Не определено'
+    is_project = bool(employment_id in ('part', 'project') or data.get('accept_temporary')
+                      or (employment_id != 'full' and PROJECT_RE.search(text)))
+    is_full = bool(employment_id == 'full' or FULL_RE.search(text))
+    is_simple = bool(SMALL_SCOPE_RE.search(text) or (one_c and SIMPLE_RE.search(text)))
     is_complex = bool(COMPLEX_RE.search(text))
-    score = 25
+    score = 40
     reasons = []
     risks = []
-    if ONE_C_RE.search(text) or configs:
-        score += 15
+    if one_c:
         reasons.append('Задача связана с 1С')
-    else:
-        score -= 30
-        risks.append('В тексте не обнаружена явная связь с 1С')
     if 'РКБ / ЖКХ' in configs:
         score += 20
         reasons.append('Приоритетная сфера: ЖКХ / РКБ')
@@ -83,13 +85,13 @@ def normalize_vacancy(data: dict[str, Any], *, demo: bool = False, source: str =
         score += 10
         reasons.append('Приоритетная конфигурация: БП')
     if is_project:
-        score += 18
+        score += 20
         reasons.append('Есть признаки проектной или частичной занятости')
     else:
         risks.append('Не подтверждён разовый/проектный формат')
     if is_simple:
         score += 12
-        reasons.append('Упомянуты обработки, отчёты или ограниченные доработки')
+        reasons.append('Есть признаки небольшого объёма задачи')
     if is_full and not is_project:
         score -= 26
         risks.append('Возможно, требуется штатная полная занятость')
@@ -99,33 +101,29 @@ def normalize_vacancy(data: dict[str, Any], *, demo: bool = False, source: str =
     if kind.startswith('Самописная'):
         score -= 9
         risks.append('Самописная конфигурация: требуется предварительное изучение кода')
-    if kind == 'Не определено':
+    if one_c and kind == 'Не определено':
         risks.append('Типовая или самописная конфигурация — неизвестно')
     questions = []
     if not is_project:
         questions.append('Рассматриваете ли выполнение отдельных задач по договору или почасово?')
-    if kind == 'Не определено':
+    if one_c and kind == 'Не определено':
         questions.append('Какая конфигурация и насколько она доработана?')
-    if not configs:
+    if one_c and not configs:
         questions.append('С какой конкретно конфигурацией 1С предстоит работать?')
-    questions.append('Есть ли тестовая база и пример ожидаемого результата?')
+    if one_c:
+        questions.append('Есть ли тестовая база и пример ожидаемого результата?')
+    else:
+        questions.extend(['Какой результат вы ожидаете и как будете его принимать?',
+                          'Какие материалы уже готовы и к какому сроку нужен результат?'])
     score = max(0, min(100, score))
     if is_complex or kind.startswith('Самописная'):
         complexity = 'Требует диагностики'
     elif is_simple:
-        complexity = 'Предположительно небольшая'
+        complexity = SMALL_PROJECT
     else:
         complexity = 'Неизвестно'
-    if configs:
-        config_context = ', '.join(configs[:3])
-        specialization = f'В описании упоминается {config_context}.'
-    else:
-        specialization = 'Нужно уточнить используемую конфигурацию.'
-    first_question = questions[0]
     reply = (f'Здравствуйте! Увидел ваше объявление «{title}». '
-             f'{specialization} Занимаюсь разработкой на 1С:Предприятие 8.3, в том числе внешними обработками и выгрузками данных. '
-             f'Готов обсудить конкретную задачу и оценить её объём после уточнения требований. '
-             f'{first_question}')
+             f'Готов обсудить задачу и уточнить требования. {questions[0]}')
     return {
         'source': source, 'external_id': str(data.get('id') or ''), 'title': title,
         'employer_id': str(employer_data.get('id') or '') if isinstance(employer_data, dict) else '',
@@ -136,7 +134,7 @@ def normalize_vacancy(data: dict[str, Any], *, demo: bool = False, source: str =
         'currency': salary.get('currency') or '',
         'employment': employment, 'schedule': schedule,
         'config_names': configs, 'config_kind': kind,
-        'project_type': 'Проект / частичная' if is_project else 'Не подтверждено',
+        'project_type': PROJECT_FORMAT if is_project else 'Не подтверждено',
         'complexity': complexity, 'score': score,
         'reasons': reasons, 'risks': risks, 'questions': questions,
         'reply': reply[:4000], 'demo': bool(demo),

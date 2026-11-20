@@ -7,10 +7,53 @@ import re
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from .core import normalize_vacancy, plain_text
+from .rss import published_at, read_channel
+
 BASE_URL = 'https://api.hh.ru'
+RSS_URL = 'https://hh.ru/search/vacancy/rss'
+
+
+def collect_rss(queries, *, limit_per_query=15, max_details=30, project_only=False):
+    leads = {}
+    for query in queries:
+        params = {'text': query, 'search_field': 'name', 'order_by': 'publication_time',
+                  'enable_snippets': 'true', 'no_magic': 'true'}
+        if project_only:
+            params['employment_form'] = ('PROJECT', 'PART')
+        channel = read_channel(f'{RSS_URL}?{urlencode(params, doseq=True)}', 'HeadHunter')
+        accepted = 0
+        for item in channel.findall('item'):
+            try:
+                url = urlsplit(item.findtext('link', '').strip())
+            except ValueError:
+                continue
+            vacancy = re.fullmatch(r'/vacancy/(\d+)/?', url.path)
+            title = plain_text(item.findtext('title', ''))
+            if not title or not vacancy or url.scheme not in ('https', 'http') or url.netloc not in ('hh.ru', 'www.hh.ru'):
+                continue
+            vacancy_id = vacancy[1]
+            if vacancy_id in leads:
+                continue
+            summary = item.findtext('description', '')
+            paragraphs = map(plain_text, re.findall(r'(?is)<p\b[^>]*>(.*?)</p>', summary))
+            employer = next((text.partition(':')[2].strip() for text in paragraphs
+                             if text.startswith('Вакансия компании:')), '')
+            raw = {'id': vacancy_id, 'name': title, 'description': summary,
+                   'alternate_url': f'https://hh.ru/vacancy/{vacancy_id}',
+                   'employer': {'name': employer}, 'published_at': published_at(item.findtext('pubDate', ''))}
+            if project_only:
+                raw['employment_form'] = {'id': 'PART', 'name': 'Подработка / частичная занятость (фильтр HH)'}
+            leads[vacancy_id] = {**normalize_vacancy(raw), 'description_excerpt': True}
+            accepted += 1
+            if len(leads) >= max_details:
+                return list(leads.values())
+            if accepted >= limit_per_query:
+                break
+    return list(leads.values())
 
 
 class HHError(Exception):
@@ -105,7 +148,7 @@ class HHClient:
             raise ValueError('Некорректный путь HH API')
         url = BASE_URL + path
         if params:
-            url += '?' + urlencode(params)
+            url += '?' + urlencode(params, doseq=True)
         headers = {'User-Agent': self.user_agent, 'Accept': 'application/json'}
         token = self._bearer()
         if token:
@@ -139,11 +182,14 @@ class HHClient:
         data = self.get('/vacancies', {'text': '1С', 'per_page': 1, 'page': 0})
         return {'ok': True, 'found': int(data.get('found', 0)), 'auth_mode': self.auth_mode}
 
-    def search(self, query: str, limit: int = 15) -> list[dict]:
+    def search(self, query: str, limit: int = 15, *, project_only=False) -> list[dict]:
         if not query.strip() or len(query) > 500:
             raise ValueError('Поисковый запрос должен содержать от 1 до 500 символов')
-        response = self.get('/vacancies', {'text': query, 'per_page': min(max(limit, 1), 50),
-                                           'page': 0, 'order_by': 'publication_time', 'period': 7})
+        params = {'text': query, 'per_page': min(max(limit, 1), 50),
+                  'page': 0, 'order_by': 'publication_time', 'period': 7}
+        if project_only:
+            params['employment_form'] = ('PROJECT', 'PART')
+        response = self.get('/vacancies', params)
         return response.get('items', [])
 
     def details(self, vacancy_id: str) -> dict:
@@ -151,10 +197,11 @@ class HHClient:
             raise ValueError('Некорректный идентификатор вакансии')
         return self.get(f'/vacancies/{vacancy_id}')
 
-    def collect(self, queries: list[str], *, limit_per_query: int = 15, max_details: int = 30) -> list[dict]:
+    def collect(self, queries: list[str], *, limit_per_query: int = 15, max_details: int = 30,
+                project_only=False) -> list[dict]:
         found = {}
         for query in queries[:3]:
-            for row in self.search(query, limit_per_query):
+            for row in self.search(query, limit_per_query, project_only=project_only):
                 if row.get('id'):
                     found[str(row['id'])] = row
             if self.pause:

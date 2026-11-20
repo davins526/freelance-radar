@@ -68,5 +68,13 @@ class CoreTests(unittest.TestCase):
         self.assertIn('Увидел ваше объявление',x['reply'])
         self.assertIn('Не',x['config_kind'])
 
+    def test_generic_project_uses_generic_assessment(self):
+        lead = normalize_vacancy(sample('Лендинг для 1С-Битрикс', 'Небольшая разовая задача'))
+        self.assertGreaterEqual(lead['score'], 60)
+        self.assertEqual(lead['config_names'], [])
+        self.assertIn('небольшого объёма', ' '.join(lead['reasons']))
+        self.assertNotIn('конфигурац', ' '.join(lead['questions'] + lead['risks']).lower())
+        self.assertNotIn('Занимаюсь разработкой', lead['reply'])
+
 
 if __name__=='__main__':unittest.main()

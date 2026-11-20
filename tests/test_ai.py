@@ -1,16 +1,18 @@
 import io
 import json
+import os
 import tempfile
 import threading
 import unittest
 from contextlib import closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from unittest.mock import patch
 
 from main import build_handler
-from radar.ai import AIError, OpenRouterAnalyzer, sanitize_analysis
+from radar.ai import AIError, CloudAnalyzer, OpenRouterAnalyzer, PLUSVIBE, sanitize_analysis
 from radar.core import normalize_vacancy
 from radar.storage import Store
 
@@ -49,6 +51,28 @@ class AITests(unittest.TestCase):
 
     def test_rejects_paid_model(self):
         with self.assertRaises(AIError): OpenRouterAnalyzer('dummy', model='anthropic/paid-model')
+        with self.assertRaises(AIError):
+            CloudAnalyzer('sk-pv-test', model='deepseek-v4-flash-0731', provider=PLUSVIBE)
+
+    def test_legacy_misplaced_key_routes_to_plusvibe(self):
+        with patch.dict(os.environ, {'OPENROUTER_API_KEY':'sk-pv-test',
+                                     'OPENROUTER_MODEL':'deepseek/deepseek-v4-flash-0731:free'}, clear=True):
+            client = CloudAnalyzer.from_environment()
+        self.assertEqual((client.provider, client.model), (PLUSVIBE, 'deepseek-v4-flash-0731:free'))
+        with self.assertRaises(AIError):
+            OpenRouterAnalyzer('sk-pv-test')
+
+    def test_plusvibe_gateway_only_after_connection_failure(self):
+        reply = json.dumps({'choices':[{'message':{'content':'OK'}}]}).encode()
+        with patch('radar.ai.urlopen', side_effect=[
+                URLError(TimeoutError('TLS handshake timed out')), Response(reply)]) as opener:
+            self.assertEqual(CloudAnalyzer('sk-pv-test', provider=PLUSVIBE).consult({}, 'ping'), 'OK')
+        self.assertEqual([call.args[0].host for call in opener.call_args_list],
+                         ['plusvibeapi.ru', 'gw.plusvibeapi.ru'])
+        with patch('radar.ai.urlopen', side_effect=TimeoutError('read timed out')) as opener:
+            with self.assertRaisesRegex(AIError, 'время ожидания'):
+                CloudAnalyzer('sk-pv-test', provider=PLUSVIBE).consult({}, 'ping')
+            self.assertEqual(opener.call_count, 1)
 
     def test_request_and_response_mocked(self):
         observed = []
@@ -70,6 +94,14 @@ class AITests(unittest.TestCase):
             raise HTTPError('url',429,'Rate limited',{}, io.BytesIO())
         with self.assertRaisesRegex(AIError,'лимит'):
             OpenRouterAnalyzer('abc',opener=fake).analyze({'title':'x'})
+
+    def test_deepseek_reserves_tokens_for_visible_response(self):
+        def fake(request, timeout):
+            self.assertEqual(json.loads(request.data)['reasoning_effort'], 'none')
+            return Response(b'{"choices":[{"finish_reason":"length","message":{"content":null}}]}')
+        client = CloudAnalyzer('sk-pv-test', model='deepseek-v4.1-flash-1017', provider=PLUSVIBE, opener=fake)
+        with self.assertRaisesRegex(AIError, 'исчерпала лимит токенов'):
+            client.chat([{'role':'user','content':'Топ 10 заказов'}], max_tokens=2400, temperature=0.3)
 
 
 class ServerAITests(unittest.TestCase):

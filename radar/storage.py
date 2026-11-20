@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from radar import crm
+from radar.search import PROJECT_FORMAT, SMALL_PROJECT
+from radar.sources import canonical_link
 
 JSON_FIELDS = ('config_names', 'reasons', 'risks', 'questions', 'ai_analysis')
 JOB_TIMEOUT = '-10 minutes'
@@ -53,7 +55,8 @@ class Store:
             original = {r[1] for r in con.execute('PRAGMA table_info(leads)')}
             for field, definition in (('ai_analysis', "TEXT NOT NULL DEFAULT '{}'"),
                                       ('ai_model', "TEXT NOT NULL DEFAULT ''"),
-                                      ('ai_updated', "TEXT NOT NULL DEFAULT ''")):
+                                      ('ai_updated', "TEXT NOT NULL DEFAULT ''"),
+                                      ('description_excerpt', 'INTEGER NOT NULL DEFAULT 0')):
                 if field not in original:
                     con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
             con.execute('CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(score DESC)')
@@ -72,9 +75,13 @@ class Store:
                 out[key] = {} if key == 'ai_analysis' else []
         out['favorite'] = bool(out.get('favorite'))
         out['demo'] = bool(out.get('demo'))
+        out['description_excerpt'] = bool(out.get('description_excerpt'))
         return out
 
     def save(self, lead: dict[str, Any]) -> int:
+        return self.upsert(lead)[0]
+
+    def upsert(self, lead: dict[str, Any]) -> tuple[int, str]:
         """Upsert source+external_id, preserving business state; event only on content change."""
         if not lead.get('source') or not lead.get('external_id'):
             raise ValueError('Необходимы source и external_id')
@@ -82,13 +89,32 @@ class Store:
                   'salary_from','salary_to','currency','employment','schedule','config_names',
                   'config_kind','project_type','complexity','score','reasons','risks',
                   'questions','reply','demo','employer_id']
+        excerpt = bool(lead.get('description_excerpt'))
         values = [json.dumps(lead.get(k, []), ensure_ascii=False) if k in JSON_FIELDS
                   else lead.get(k, '' if k == 'employer_id' else None) for k in fields]
+        fields.append('description_excerpt')
+        values.append(excerpt)
         digest = crm.content_hash(lead)
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
-            prev = con.execute('SELECT id,content_hash,employer_id FROM leads WHERE source=? AND external_id=?',
+            prev = con.execute('SELECT id,source,external_id,content_hash,employer_id,description_excerpt FROM leads WHERE source=? AND external_id=?',
                                (lead['source'],lead['external_id'])).fetchone()
+            manual = lead['external_id'].startswith('manual-')
+            url = canonical_link(lead.get('url'))
+            if prev is None and url and not lead.get('demo'):
+                con.create_function('canonical_link', 1, canonical_link, deterministic=True)
+                prev = con.execute('''SELECT id,source,external_id,content_hash,employer_id,description_excerpt
+                    FROM leads WHERE demo=0 AND url<>'' AND canonical_link(url)=?
+                    AND (? OR source='openradar' OR external_id LIKE 'manual-%')
+                    ORDER BY (source='openradar' OR external_id LIKE 'manual-%'),id LIMIT 1''',
+                    (url, manual or lead['source'] == 'openradar')).fetchone()
+            if prev is not None and excerpt and not prev['description_excerpt']:
+                con.execute('UPDATE leads SET last_seen=CURRENT_TIMESTAMP WHERE id=?', (prev['id'],))
+                return int(prev['id']), 'existing'
+            same_identity = prev is None or (prev['source'], prev['external_id']) == (lead['source'], lead['external_id'])
+            if not same_identity and (manual or lead['source'] == 'openradar'):
+                con.execute('UPDATE leads SET last_seen=CURRENT_TIMESTAMP WHERE id=?', (prev['id'],))
+                return int(prev['id']), 'existing'
             org_id = crm.get_or_create_org(con, lead)
             if prev is None:
                 placeholders = ','.join('?' for _ in fields)
@@ -96,10 +122,12 @@ class Store:
                                     VALUES ({placeholders},?,?)''', values + [org_id, digest])
                 lead_id = int(cur.lastrowid)
                 crm.add_event(con,lead_id,'created',{'source':lead['source'],'external_id':lead['external_id']})
+                outcome = 'added'
             else:
                 lead_id = int(prev['id'])
-                changed = prev['content_hash'] != digest or prev['employer_id'] != (lead.get('employer_id') or '')
-                update_fields = [f for f in fields if f not in ('source','external_id','reply')]
+                changed = (not same_identity or prev['content_hash'] != digest or prev['employer_id'] != (lead.get('employer_id') or '')
+                           or bool(prev['description_excerpt']) != excerpt)
+                update_fields = [f for f in fields if f != 'reply']
                 upvalues = [values[fields.index(k)] for k in update_fields]
                 con.execute(f'''UPDATE leads SET {','.join(k+'=?' for k in update_fields)},
                              organization_id=?,content_hash=?,last_seen=CURRENT_TIMESTAMP
@@ -111,26 +139,49 @@ class Store:
                         analysis_hash='', draft_text='', reply=? WHERE id=?''', (lead['reply'],lead_id))
                     crm.add_event(con,lead_id,'source_updated',{'old_hash':prev['content_hash'][:12],
                                                                'new_hash':digest[:12]})
-        return lead_id
+                outcome = 'updated' if changed else 'existing'
+        return lead_id, outcome
 
-    def list(self, search='', status='all', config='all', sort='score', only_fav=False):
+    def list(self, search='', status='all', config='all', sort='score', only_fav=False,
+             *, source='all', project_only=False, small_only=False, format_filter='', limit=500, offset=0):
         conditions=[]; args=[]
         if search.strip():
-            conditions.append("(title LIKE ? ESCAPE '\\' OR employer LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')")
-            q = '%'+search.strip().replace('\\','\\\\').replace('%',r'\%').replace('_',r'\_')[:120]+'%'
+            conditions.append('(instr(fold(title), ?) OR instr(fold(employer), ?) OR instr(fold(description), ?))')
+            q = search.strip()[:120].casefold().replace('ё', 'е')
             args += [q,q,q]
         if status in crm.STATUSES:
             conditions.append('status=?');args.append(status)
         elif status == 'promising':
             conditions.append('score>=60')
+        elif status == 'contacts':
+            conditions.append("(status IN ('contacted','client','failed_interview','no_response','applied') OR EXISTS ("
+                              "SELECT 1 FROM interactions WHERE lead_id=leads.id AND kind<>'note'))")
         if config!='all':
-            conditions.append('config_names LIKE ?');args.append('%"'+config+'"%')
+            conditions.append("EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(config_names) THEN config_names ELSE '[]' END) WHERE value=?)")
+            args.append(config)
         if only_fav:
             conditions.append('favorite=1')
-        order={'score':'score DESC,id DESC','newest':'published_at DESC,id DESC','oldest':'id ASC'}.get(sort,'score DESC,id DESC')
+        if source != 'all':
+            conditions.append('source=?');args.append(source)
+        if project_only or small_only:
+            conditions.append('project_type=?');args.append(PROJECT_FORMAT)
+        if small_only:
+            conditions.append('complexity=?');args.append(SMALL_PROJECT)
+        if format_filter == 'orders':
+            conditions.append("employment='Фриланс-заказ'")
+        elif format_filter == 'project_jobs':
+            conditions.append("source IN ('hh','superjob','habr_career') AND project_type=?")
+            args.append(PROJECT_FORMAT)
+        elif format_filter == 'other_jobs':
+            conditions.append("source IN ('hh','superjob','habr_career') AND project_type<>?")
+            args.append(PROJECT_FORMAT)
+        published = "julianday(CASE WHEN substr(published_at,-5,1) IN ('+','-') THEN substr(published_at,1,length(published_at)-2)||':'||substr(published_at,-2) ELSE published_at END)"
+        order = {'score': 'score DESC,id DESC', 'newest': f'{published} DESC,id DESC',
+                 'oldest': f'{published} IS NULL,{published},id'}.get(sort, 'score DESC,id DESC')
         with self.connect() as con:
+            con.create_function('fold', 1, lambda value: value.casefold().replace('ё', 'е'))
             rows=con.execute('SELECT * FROM leads'+(' WHERE '+' AND '.join(conditions) if conditions else '')+
-                             ' ORDER BY '+order+' LIMIT 500',args).fetchall()
+                             ' ORDER BY '+order+' LIMIT ? OFFSET ?', (*args, -1 if limit is None else limit, offset)).fetchall()
         return [self.unpack(r) for r in rows]
 
     def get(self,lead_id:int):

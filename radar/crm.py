@@ -63,6 +63,7 @@ def setup(con):
         id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
         kind TEXT NOT NULL, note TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )''')
+    con.execute('CREATE INDEX IF NOT EXISTS idx_interactions_lead ON interactions(lead_id)')
     con.execute('''CREATE TABLE IF NOT EXISTS processing_jobs (
         id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
         stage TEXT NOT NULL, version_key TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',

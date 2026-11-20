@@ -1,3 +1,4 @@
+import io
 import json
 import os
 import tempfile
@@ -21,7 +22,7 @@ RAW={'id':'157','name':'Разовая доработка 1С:Бухгалтер
 
 def setUpModule():
     offline = patch.dict(os.environ, dict.fromkeys(
-        ('OPENROUTER_API_KEY', 'HH_ACCESS_TOKEN', 'HH_CLIENT_ID', 'HH_CLIENT_SECRET'), ''))
+        ('OPENROUTER_API_KEY', 'PLUSVIBE_API_KEY', 'HH_ACCESS_TOKEN', 'HH_CLIENT_ID', 'HH_CLIENT_SECRET'), ''))
     offline.start()
     unittest.addModuleCleanup(offline.stop)
 
@@ -67,6 +68,26 @@ class CRMTests(unittest.TestCase):
         self.assertEqual(len(self.store.jobs()),3)
         self.assertEqual(process_batch(self.store),[])
         self.assertFalse(self.store.queue_pipeline(self.lead)['created'])
+
+    def test_plusvibe_pipeline_uses_distinct_models(self):
+        self.store.queue_pipeline(self.lead)
+        requests = []
+
+        def chat(request, timeout):
+            model = json.loads(request.data)['model']
+            requests.append((request.full_url, model))
+            content = '{"summary":"Разовая доработка"}' if len(requests) == 1 else 'Здравствуйте, уточните сроки.'
+            return io.BytesIO(json.dumps({'choices':[{'message':{'content':content}}]}).encode())
+
+        with patch.dict(os.environ, {'PLUSVIBE_API_KEY':'sk-pv-test',
+                                     'PLUSVIBE_ANALYSIS_MODEL':'deepseek-v4-flash-0731:free',
+                                     'PLUSVIBE_CONSULT_MODEL':'minimax-m2.7:free'}), \
+             patch('radar.ai.urlopen', side_effect=chat):
+            outcomes = process_batch(self.store,limit=3)
+        self.assertEqual([row['status'] for row in outcomes], ['completed'] * 3)
+        self.assertEqual(requests, [('https://plusvibeapi.ru/v1/chat/completions', model)
+                                    for model in ('deepseek-v4-flash-0731:free','minimax-m2.7:free')])
+        self.assertEqual(self.store.get(self.lead)['draft_text'], 'Здравствуйте, уточните сроки.')
 
     def test_expired_job_recovers_and_first_attempt_cannot_write(self):
         job = self.store.queue_pipeline(self.lead)

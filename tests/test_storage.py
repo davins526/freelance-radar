@@ -22,6 +22,18 @@ class StorageTests(unittest.TestCase):
         b=self.store.save(self.data)
         self.assertEqual(a,b)
         self.assertEqual(self.store.count(),1)
+    def test_rss_refresh_preserves_full_vacancy(self):
+        excerpt = {**self.data, 'description':'Сводка из RSS', 'description_excerpt':True}
+        lead_id, outcome = self.store.upsert(excerpt)
+        self.assertEqual(outcome, 'added')
+        self.assertTrue(self.store.get(lead_id)['description_excerpt'])
+        self.store.modify(lead_id, 'favorite', 1)
+        self.assertEqual(self.store.upsert(self.data), (lead_id, 'updated'))
+        self.assertEqual(self.store.upsert(excerpt), (lead_id, 'existing'))
+        saved = self.store.get(lead_id)
+        self.assertTrue(saved['favorite'])
+        self.assertFalse(saved['description_excerpt'])
+        self.assertEqual(saved['description'], self.data['description'])
     def test_status_survives_reimport(self):
         pk=self.store.save(self.data)
         self.store.modify(pk,'status','applied')

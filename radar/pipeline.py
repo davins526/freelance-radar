@@ -1,9 +1,10 @@
 """Independent durable job execution. No network or AI work inside the HH importer."""
 from __future__ import annotations
 import os
-from radar.ai import OpenRouterAnalyzer, DEFAULT_MODEL
+from radar.ai import CloudAnalyzer, cloud_configuration
 from radar.hh import HHClient, HHError
 from radar import crm
+from radar.sources import telegram_lead
 
 
 def local_analysis(lead):
@@ -33,16 +34,12 @@ def process_one(store, ai_factory=None, hh_factory=None):
         if not lead or not crm.matches_version(job['version_key'],lead):
             outcome['status']=store.finish_job(job,False)
             return outcome
-        ai_key=os.getenv('OPENROUTER_API_KEY','').strip()
+        use_cloud = not telegram_lead(lead) and bool(cloud_configuration()[1])
         if job['stage']=='analyze':
-            if ai_factory:
-                ai=ai_factory()
+            if ai_factory or use_cloud:
+                ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment('analysis')
                 analysis=ai.analyze(lead)
                 model=getattr(ai,'model','test-ai')
-            elif ai_key:
-                ai=OpenRouterAnalyzer(ai_key,os.getenv('OPENROUTER_MODEL',DEFAULT_MODEL))
-                analysis=ai.analyze(lead)
-                model=ai.model
             else:
                 analysis=local_analysis(lead)
                 model='local-rules'
@@ -61,14 +58,10 @@ def process_one(store, ai_factory=None, hh_factory=None):
                     result['skip_details']={'reason':'Карточка работодателя недоступна в HH','http_status':err.status}
         elif job['stage']=='draft':
             org=store.organization(lead.get('organization_id')) or {}
-            if ai_factory:
-                ai=ai_factory()
+            if ai_factory or use_cloud:
+                ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment('consult')
                 draft=ai.draft(lead,org,lead.get('ai_analysis') or {})
                 model=getattr(ai,'model','test-ai')
-            elif ai_key:
-                ai=OpenRouterAnalyzer(ai_key,os.getenv('OPENROUTER_MODEL',DEFAULT_MODEL))
-                draft=ai.draft(lead,org,lead.get('ai_analysis') or {})
-                model=ai.model
             else:
                 draft=lead.get('reply') or ''
                 model='local-rules'

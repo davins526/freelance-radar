@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request,urlopen
 from urllib.error import HTTPError
-from main import build_handler
+from main import build_handler, save_scan
 from radar.storage import Store
 from radar.core import normalize_vacancy
 from radar.pipeline import process_batch, process_one
@@ -146,6 +146,39 @@ class CRMTests(unittest.TestCase):
         new_run = self.store.queue_pipeline(self.lead, force=True)
         self.assertTrue(new_run['created'])
         self.assertEqual(self.store.queue_pipeline(self.lead)['id'], new_run['id'])
+
+    def test_import_queues_classification_and_filters_by_verified_tags(self):
+        with patch('main.cloud_configuration', return_value=(None, 'test-key')):
+            save_scan(self.store, [normalize_vacancy(RAW)])
+            save_scan(self.store, [normalize_vacancy(RAW)])
+        self.assertEqual(self.store.get(self.lead)['config_names'], ['БП'])
+        self.assertEqual([job['stage'] for job in self.store.jobs()], ['classify'])
+
+        payload = {'choices': [{'message': {'content': json.dumps(
+            {'task_type': 'development', 'configs': ['РКБ / ЖКХ']})}}]}
+        with (
+            patch.dict(os.environ, {'OPENROUTER_API_KEY': 'test-key', 'PLUSVIBE_API_KEY': ''}),
+            patch('radar.ai.urlopen', return_value=io.BytesIO(json.dumps(payload).encode())),
+        ):
+            self.assertEqual(process_one(self.store)['status'], 'completed')
+        self.assertEqual(self.store.list(config='БП'), [])
+        result, = self.store.list(task_type='development', config='РКБ / ЖКХ')
+        self.assertEqual(result['rule_config_names'], ['БП'])
+        self.assertEqual(result['pipeline_state'], 'unprocessed')
+        self.assertEqual(self.store.queue_existing_classifications(), 0)
+        self.store.upsert(normalize_vacancy(RAW), classify=True)
+        self.assertEqual(len(self.store.jobs()), 1)
+        self.store.upsert(normalize_vacancy(dict(RAW, description='Консультация')), classify=True)
+        self.assertEqual(self.store.get(self.lead)['task_type'], '')
+        self.assertEqual(self.store.list(task_type='development'), [])
+        self.assertEqual(len(self.store.jobs()), 2)
+        from types import SimpleNamespace
+        assessor = SimpleNamespace(classify=lambda lead: {'task_type': 'consultation', 'configs': []})
+        self.assertEqual(process_one(self.store, ai_factory=lambda: assessor)['status'], 'completed')
+        result, = self.store.list(task_type='consultation')
+        self.assertTrue(result['classification_verified'])
+        self.assertEqual(result['config_names'], [])
+        self.assertEqual(self.store.list(config='БП'), [])
 
     def test_verified_company_is_not_hallucinated(self):
         org=self.store.organization(self.store.get(self.lead)['organization_id'])

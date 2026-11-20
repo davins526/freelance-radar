@@ -4,13 +4,16 @@ import os
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import urlopen, Request
-from main import build_handler
+from main import build_handler, search_sources
+from radar.core import normalize_vacancy
+from radar.sources import SourceError
 from radar.storage import Store
 
 class TestClient:
@@ -270,6 +273,49 @@ class ServerTests(unittest.TestCase):
         lead, = json.loads(self.get('/api/v1/leads?source=1clancer&project=small')[1])['items']
         self.assertEqual(lead['url'], 'https://1clancer.ru/task/90001')
         self.assertIsNone(lead['salary_from'])
+
+    def test_multi_source_search_queues_fast_source_before_slow_source_finishes(self):
+        slow_started = threading.Event()
+        release_slow = threading.Event()
+        queued = threading.Event()
+        lead = normalize_vacancy({'id': 'progress-test', 'name': 'Отчёт 1С'}, source='1clancer')
+
+        def collect(source, *_):
+            if source == 'fl':
+                slow_started.set()
+                if not release_slow.wait(5):
+                    raise AssertionError('Blocked collector was not released')
+                raise SourceError('FL.ru: источник недоступен')
+            return [lead]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp) / 'progress.sqlite3')
+            queue_pipeline = store.queue_pipeline
+
+            def notify_after_queue(lead_id):
+                result = queue_pipeline(lead_id)
+                queued.set()
+                return result
+
+            with patch('radar.sources.collect', side_effect=collect), \
+                 patch('main.cloud_configuration', return_value=(None, '')), \
+                 patch.object(store, 'queue_pipeline', side_effect=notify_after_queue), \
+                 ThreadPoolExecutor(max_workers=1) as pool:
+                scan = pool.submit(search_sources, store, {'sources': ['fl', '1clancer'], 'auto_pipeline': True})
+                try:
+                    self.assertTrue(slow_started.wait(2))
+                    self.assertTrue(queued.wait(2), 'Fast source is stuck behind the slow source')
+                    self.assertFalse(scan.done())
+                    saved, = store.list()
+                    self.assertEqual(saved['external_id'], lead['external_id'])
+                    job, = store.jobs()
+                    self.assertEqual((job['lead_id'], job['stage'], job['status']), (saved['id'], 'analyze', 'queued'))
+                finally:
+                    release_slow.set()
+                self.assertEqual(scan.result(timeout=3), {'items': [
+                    {'source': 'fl', 'error': 'FL.ru: источник недоступен'},
+                    {'source': '1clancer', 'scanned': 1, 'added': 1, 'updated': 0, 'existing': 0},
+                ]})
 
     def test_freelancehunt_open_projects_and_budget_currency(self):
         def project(id_, amount, currency, status=11):

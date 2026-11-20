@@ -64,15 +64,16 @@ def search_sources(store, data, client_factory=None):
             or any(not isinstance(source, str) or source not in sources.LABELS for source in selected)):
         raise ValueError('Выберите хотя бы одну известную площадку')
     inputs = sources.search_inputs(data)
-    results = []
-    for source, leads, error in sources.collect_selected(list(dict.fromkeys(selected)), inputs, client_factory):
+    selected = list(dict.fromkeys(selected))
+    results = {}
+    for source, leads, error in sources.collect_selected(selected, inputs, client_factory):
         status = {'source': source}
         if error:
             status['error'] = error
         else:
             status.update(save_scan(store, leads, data.get('auto_pipeline') is True))
-        results.append(status)
-    return {'items': results}
+        results[source] = status
+    return {'items': [results[source] for source in selected]}
 
 
 def build_handler(store: Store, client_factory=None, ai_factory=None):

@@ -1,5 +1,5 @@
 """Search public listings through the platforms' RSS feeds and documented APIs."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -352,6 +352,7 @@ def collect(source, options: SearchOptions, client_factory=None):
 
 
 def collect_selected(selected, inputs, client_factory=None):
+    """Yield each collector's result immediately, in completion order."""
     def run(source):
         try:
             return source, collect(source, inputs, client_factory), ''
@@ -361,4 +362,6 @@ def collect_selected(selected, inputs, client_factory=None):
             return source, [], f'{LABELS[source]}: ответ API в неожиданном формате.'
 
     with ThreadPoolExecutor(max_workers=len(selected)) as pool:
-        return list(pool.map(run, selected))
+        futures = [pool.submit(run, source) for source in selected]
+        for future in as_completed(futures):
+            yield future.result()

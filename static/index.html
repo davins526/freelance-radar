@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>1C Freelance Radar — рабочее пространство</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Главная">
+      <span class="brand-icon">R<span class="brand-dot"></span></span>
+      <span class="brand-copy"><strong>RADAR<span class="brand-muted"> / 1C</span></strong><small>lead intelligence</small></span>
+    </a>
+    <div class="sidebar-caption">РАБОЧЕЕ ПРОСТРАНСТВО</div>
+    <nav class="main-nav" aria-label="Разделы">
+      <button data-tab="all" class="nav-button active"><span class="nav-icon">◫</span> Все лиды <span id="nav-total" class="nav-count">—</span></button>
+      <button data-tab="promising" class="nav-button"><span class="nav-icon">◇</span> Перспективные</button>
+      <button data-tab="favorites" class="nav-button"><span class="nav-icon">☆</span> Избранное</button>
+      <button data-tab="contacted" class="nav-button"><span class="nav-icon">↗</span> Контакты</button>
+    </nav>
+    <div class="sidebar-caption second-caption">ИСТОЧНИКИ</div>
+    <div class="source"><span class="source-dot"></span> HeadHunter API <span class="source-caption">LIVE</span></div>
+    <div class="source"><span class="source-dot violet"></span> Ручной импорт <span class="source-caption">LOCAL</span></div>
+    <div class="sidebar-bottom">
+      <div class="note-small"><span class="icon-circle">⌁</span><span>Данные сохраняются на вашем компьютере.<br>Отклики отправляются вручную.</span></div>
+      <div class="sidebar-version">RADAR MVP <span>v0.4.0</span></div>
+    </div>
+  </aside>
+  <main class="workspace">
+    <header class="topbar"><div class="crumb">Проекты <span>/</span> Поиск заказов</div><div class="topbar-right"><span class="system-dot"></span> Локальный режим <span class="avatar">1C</span></div></header>
+    <div class="main-content">
+      <div class="heading-row">
+        <div><div class="eyebrow"><span class="eyebrow-dot"></span> LEAD WORKSPACE <span class="eyebrow-line"></span> 1С:ПРЕДПРИЯТИЕ</div><h1>Поиск заказов<span class="heading-dot">.</span></h1><p class="intro">Поиск проектов, история контактов и последовательная квалификация лидов.</p></div>
+        <div class="head-actions"><button id="import-open" class="btn btn-secondary"><span class="btn-symbol">＋</span> Добавить вручную</button><button id="scan-open" class="btn btn-primary"><span class="btn-symbol">↻</span> Найти в HH</button></div>
+      </div>
+      <section class="stats-grid" aria-label="Статистика">
+        <div class="stat-card"><span class="stat-label">Всего лидов <span class="stat-symbol">↗</span></span><div class="stat-value" id="stat-total">—</div><div class="stat-description">в локальной базе</div></div>
+        <div class="stat-card"><span class="stat-label">Перспективные <span class="stat-symbol violet-text">◆</span></span><div class="stat-value" id="stat-promising">—</div><div class="stat-description">балл 60 и выше</div></div>
+        <div class="stat-card"><span class="stat-label">Проектный формат <span class="stat-symbol">⌁</span></span><div class="stat-value" id="stat-projects">—</div><div class="stat-description">по текстовым признакам</div></div>
+        <div class="stat-card"><span class="stat-label">Избранное <span class="stat-symbol yellow-text">☆</span></span><div class="stat-value" id="stat-favorites">—</div><div class="stat-description">отмечено для работы</div></div>
+      </section>
+      <div class="pipeline-bar" aria-label="Конвейер обработки"><span><b class="pipeline-icon">◈</b> Веб + REST API</span><span>01 · Получение</span><span>02 · Факты</span><span>03 · Обогащение</span><span>04 · Отклик</span><span class="pipeline-status" id="queue-count">Очередь: 0</span></div>
+      <div class="section-heading"><div><h2>Найденные возможности <span id="results-count" class="muted-count"></span></h2><p>Приоритет — РКБ/ЖКХ, БП, обработки и небольшие проекты.</p></div><div class="tool-actions"><button id="jobs-open" class="small-link" title="Просмотреть этапы обработки и ошибки">Очередь</button><button id="demo-seed" class="small-link" title="Добавить вымышленные примеры">+ Демо</button><button id="demo-clear" class="small-link" title="Удалить только вымышленные примеры">Убрать демо</button><div class="drop-wrap"><button class="export-button" id="export-button">Экспорт <span>⌄</span></button><div class="export-menu hidden" id="export-menu"><a href="/api/export.csv">CSV / Excel</a><a href="/api/export.json">JSON</a></div></div></div></div>
+      <div class="filter-panel"><label class="searchbox"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg><input id="query" placeholder="Поиск по задачам, компаниям, описаниям…" aria-label="Поиск"></label><select id="config-filter" aria-label="Конфигурация"><option value="all">Все конфигурации</option><option value="РКБ / ЖКХ">РКБ / ЖКХ</option><option value="БП">БП</option><option value="УТ">УТ</option><option value="ЗУП">ЗУП</option><option value="УНФ">УНФ</option><option value="ERP">ERP</option></select><select id="sort" aria-label="Сортировка"><option value="score">По релевантности</option><option value="newest">По дате</option><option value="oldest">Сначала старые</option></select></div>
+      <div class="column-head"><span>ПРОЕКТ / КОМПАНИЯ</span><span>КОНФИГУРАЦИЯ</span><span>ОЦЕНКА</span><span>СТАТУС</span><span></span></div>
+      <div id="lead-list" class="lead-list"><div class="loading-state">Загружаем объявления…</div></div>
+      <div class="footer-line"><div><span id="demo-indicator" class="demo-indicator">Демо-данные — не реальные заказы</span></div><span><span id="ai-state">ИИ — проверяем настройку…</span> · локальные правила работают всегда</span></div>
+    </div>
+  </main>
+</div>
+<div id="toast" role="status" class="toast hidden"></div>
+<div id="overlay" class="overlay hidden" aria-hidden="true"><div class="overlay-backdrop" data-close="1"></div><section id="dialog" class="drawer" role="dialog" aria-modal="true"><header class="drawer-top"><div><div class="drawer-overline" id="drawer-type">КАРТОЧКА ЛИДА</div><h2 id="drawer-title">Подробности</h2></div><button class="close-btn" id="close-dialog" aria-label="Закрыть">×</button></header><div id="drawer-content" class="drawer-body"></div></section></div>
+</body>
+</html>

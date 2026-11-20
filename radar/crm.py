@@ -1,0 +1,128 @@
+"""SQLite CRM layer: entities, durable jobs, content-version idempotency and event history.
+Migrates existing 0.2/0.3 databases without deleting leads or their statuses.
+"""
+from __future__ import annotations
+import hashlib
+import json
+import re
+from datetime import datetime, timezone
+
+STATUSES = {
+    'new': 'Новый', 'ready': 'Готов к работе', 'contacted': 'Был контакт',
+    'client': 'Стал клиентом', 'failed_interview': 'Не прошёл собеседование',
+    'no_response': 'Игнорирует', 'rejected': 'Не подходит',
+    # Backwards compatibility with 0.2/0.3.
+    'considering': 'В работе (старый статус)', 'applied': 'Отклик отправлен (старый статус)',
+}
+STAGES = ('analyze', 'enrich', 'draft')
+PIPELINE_VERSION = 'v0.4.1'
+
+def utcnow():
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+def content_hash(lead):
+    content = json.dumps([lead.get('title', ''), lead.get('description', '')], ensure_ascii=False)
+    return hashlib.sha256(content.encode('utf-8')).hexdigest()
+
+def employer_identity(lead):
+    source = lead.get('source') or 'manual'
+    if lead.get('employer_id'):
+        return f'{source}:employer:{lead["employer_id"]}'
+    # Do not merge organizations by name: identical names may be different entities.
+    return f'{source}:vacancy:{lead["external_id"]}'
+
+def setup(con):
+    con.execute('''CREATE TABLE IF NOT EXISTS organizations (
+        id INTEGER PRIMARY KEY, identity_key TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL DEFAULT '', employer_id TEXT NOT NULL DEFAULT '',
+        inn TEXT, okved TEXT NOT NULL DEFAULT '', sector TEXT NOT NULL DEFAULT '',
+        revenue INTEGER, revenue_year INTEGER, website TEXT NOT NULL DEFAULT '',
+        source_url TEXT NOT NULL DEFAULT '', verified_at TEXT NOT NULL DEFAULT '',
+        enriched_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )''')
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS unique_verified_inn ON organizations(inn) WHERE inn IS NOT NULL AND inn <> ''")
+    columns = {r[1] for r in con.execute('PRAGMA table_info(leads)')}
+    con.execute('''CREATE TABLE IF NOT EXISTS organization_aliases (
+      identity_key TEXT PRIMARY KEY, organization_id INTEGER NOT NULL REFERENCES organizations(id)
+    )''')
+    for field, definition in (
+            ('organization_id', 'INTEGER'), ('employer_id', "TEXT NOT NULL DEFAULT ''"),
+            ('content_hash', "TEXT NOT NULL DEFAULT ''"), ('analysis_hash', "TEXT NOT NULL DEFAULT ''"),
+            ('content_revision', 'INTEGER NOT NULL DEFAULT 0'),
+            ('pipeline_state', "TEXT NOT NULL DEFAULT 'unprocessed'"),
+            ('draft_text', "TEXT NOT NULL DEFAULT ''")):
+        if field not in columns:
+            con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
+    con.execute('''CREATE TABLE IF NOT EXISTS lead_events (
+        id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+        type TEXT NOT NULL, actor TEXT NOT NULL DEFAULT 'system',
+        details TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )''')
+    con.execute('CREATE INDEX IF NOT EXISTS idx_events_lead ON lead_events(lead_id,id DESC)')
+    con.execute('''CREATE TABLE IF NOT EXISTS interactions (
+        id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, note TEXT NOT NULL, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )''')
+    con.execute('''CREATE TABLE IF NOT EXISTS processing_jobs (
+        id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+        stage TEXT NOT NULL, version_key TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'queued',
+        attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        started_at TEXT, finished_at TEXT,
+        UNIQUE(lead_id, stage, version_key)
+    )''')
+    con.execute('CREATE INDEX IF NOT EXISTS idx_jobs_queue ON processing_jobs(status,id)')
+    # Recover rows created by previous versions. Uses provisional distinct identities when no employer ID.
+    for row in con.execute("SELECT id,source,external_id,employer,employer_id,content_hash FROM leads WHERE organization_id IS NULL OR content_hash='' ").fetchall():
+        lead = dict(row)
+        info = con.execute('SELECT title,description FROM leads WHERE id=?', (row['id'],)).fetchone()
+        digest = content_hash(dict(info))
+        org_id = get_or_create_org(con, lead)
+        con.execute('UPDATE leads SET organization_id=?, content_hash=? WHERE id=?', (org_id, digest, row['id']))
+        add_event(con,row['id'],'migrated_from_previous_version',{'notice':'Исторические действия до v0.4 не восстанавливаются'})
+
+def get_or_create_org(con, lead):
+    key = employer_identity(lead)
+    alias=con.execute('SELECT organization_id FROM organization_aliases WHERE identity_key=?',(key,)).fetchone()
+    if alias:
+        return int(alias['organization_id'])
+    name = str(lead.get('employer') or '')[:300]
+    employer_id = str(lead.get('employer_id') or '')[:80]
+    con.execute('''INSERT INTO organizations(identity_key,name,employer_id) VALUES (?,?,?)
+      ON CONFLICT(identity_key) DO UPDATE SET name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE organizations.name END''',
+      (key, name, employer_id))
+    return int(con.execute('SELECT id FROM organizations WHERE identity_key=?', (key,)).fetchone()[0])
+
+def add_event(con, lead_id, kind, details=None, actor='system'):
+    con.execute('INSERT INTO lead_events(lead_id,type,actor,details) VALUES (?,?,?,?)',
+                (lead_id, kind, actor, json.dumps(details or {}, ensure_ascii=False)))
+
+def add_job(con, lead_id, stage, version_key):
+    if stage not in STAGES:
+        raise ValueError('Неизвестный этап обработки')
+    cur=con.execute('''INSERT OR IGNORE INTO processing_jobs(lead_id,stage,version_key)
+                   VALUES (?,?,?)''', (lead_id, stage, version_key))
+    row = con.execute('SELECT id,status FROM processing_jobs WHERE lead_id=? AND stage=? AND version_key=?',
+                      (lead_id, stage, version_key)).fetchone()
+    return {'id': int(row['id']), 'status': row['status'], 'created':bool(cur.rowcount)}
+
+def version_key(row):
+    digest = row['content_hash'] or content_hash(row)
+    revision = row.get('content_revision', 0)
+    return f'{digest}.{revision}:{PIPELINE_VERSION}' if revision else f'{digest}:{PIPELINE_VERSION}'
+
+def matches_version(key, lead):
+    current = version_key(lead)
+    return key == current or key.startswith(current + ':')
+
+def valid_inn(inn):
+    """Russian taxpayer identification number with checksum (10/12 digits)."""
+    inn = re.sub(r'\s+', '', str(inn or ''))
+    if not inn.isdigit() or len(inn) not in (10, 12):
+        return False
+    digits = list(map(int, inn))
+    def check(weights):
+        return sum(x*y for x, y in zip(digits, weights)) % 11 % 10
+    if len(digits) == 10:
+        return digits[9] == check([2,4,10,3,5,9,4,6,8,0])
+    return digits[10] == check([7,2,4,10,3,5,9,4,6,8,0,0]) and digits[11] == check([3,7,2,4,10,3,5,9,4,6,8,0])

@@ -21,7 +21,7 @@ from radar import sources
 from radar.rss import RSSError
 from radar.hh import HHClient, HHError
 from radar.search import DEFAULT_FL_FILTERS, build_query, text_matcher
-from radar.storage import Store
+from radar.storage import Store, WORK_MODES
 from radar.crm import STATUSES as CRM_STATUSES, version_key
 from radar.pipeline import process_batch, process_one
 from radar.settings import flag, cloud_allowed, number
@@ -200,16 +200,24 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     return self.respond({'error': 'Укажите limit от 1 до 500 и неотрицательный offset'}, 400)
                 project = q.get('project', ['0'])[0]
                 task_type = q.get('task_type', ['all'])[0]
+                mode = q.get('work_mode', ['all'])[0]
+                if mode not in ('all', *WORK_MODES):
+                    return self.respond({'error':'Неизвестный рабочий режим'},400)
                 if task_type not in (*TASK_TYPES, 'all', 'pending'):
                     return self.respond({'error':'Неизвестный тип задачи'},400)
-                rows = store.list(
+                filters = dict(
                     search=q.get('q', [''])[0], status=q.get('status', ['all'])[0],
                     config=q.get('config', ['all'])[0], sort=q.get('sort', ['score'])[0],
                     only_fav=q.get('fav', ['0'])[0] == '1', source=q.get('source', ['all'])[0],
                     project_only=project == '1', small_only=project == 'small', format_filter=project, task_type=task_type,
-                    limit=limit + 1, offset=offset, route=q.get('route', ['feed'])[0],
+                    route=q.get('route', ['feed'])[0],
                     include_duplicates=q.get('route', ['feed'])[0] == 'REJECT' or q.get('duplicates') == ['1'] or not flag('RADAR_MVP_ENABLED'))
-                return self.respond({'items': rows[:limit], 'has_more': len(rows) > limit})
+                rows = store.list(**filters, work_mode=mode, limit=limit + 1, offset=offset)
+                response = {'items': rows[:limit], 'has_more': len(rows) > limit}
+                if q.get('counts') == ['1']:
+                    del filters['sort']
+                    response['counts'] = store.feed_counts(**filters, work_mode=mode)
+                return self.respond(response)
             if m := re.fullmatch(r'/api/leads/(\d+)', path):
                 data = store.get(int(m.group(1)))
                 return self.respond({**data, **store.provenance(data['id'])} if data else None, 200 if data else 404)

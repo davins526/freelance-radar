@@ -15,6 +15,13 @@ from radar.dossier import commercial
 JSON_FIELDS = ('config_names', 'reasons', 'risks', 'questions', 'ai_analysis', 'qualification', 'dossier')
 JOB_TIMEOUT = '-10 minutes'
 EFFECTIVE_ROUTE = "COALESCE(NULLIF(manual_route,''),route)"
+WORK_MODES = {'dev': 'development', 'cons': 'consultation'}
+JEV_TASK_KINDS = {kind: 'development' for kind in ('report', 'processing', 'integration', 'export',
+                                                   'import_data', 'print_form', 'fix')}
+JEV_TASK_KINDS['consultation'] = 'consultation'
+TASK_KIND = ("CASE WHEN json_valid(qualification) THEN CASE json_extract(qualification, '$.value.category') " +
+             ' '.join(f"WHEN '{category}' THEN '{kind}'" for category, kind in JEV_TASK_KINDS.items()) +
+             ' ELSE task_type END ELSE task_type END')
 
 class Store:
     def __init__(self, path: Path):
@@ -92,6 +99,10 @@ class Store:
         out['description_excerpt'] = bool(out.get('description_excerpt'))
         out['automatic_route'] = out['route']
         out['route'] = out['manual_route'] or out['route']
+        qualified = out['qualification'].get('value') if isinstance(out['qualification'], dict) else None
+        category = qualified.get('category') if isinstance(qualified, dict) else None
+        out['effective_task_type'] = (JEV_TASK_KINDS.get(category, out['task_type'])
+                                      if isinstance(category, str) else out['task_type'])
         if out['route'] or out['dossier']:
             out['commercial'] = commercial(out)
         return out
@@ -237,9 +248,10 @@ class Store:
         con.execute('UPDATE leads SET commercial_rank=? WHERE id=?',
                     (0 if analysis.get('expired') else analysis.get('attractiveness'), lead_id))
 
-    def list(self, search='', status='all', config='all', sort='score', only_fav=False,
-             *, source='all', project_only=False, small_only=False, format_filter='', task_type='all', limit=500, offset=0,
-             route=None, include_duplicates=True, live_only=False):
+    @staticmethod
+    def _lead_filter(search='', status='all', config='all', only_fav=False, *, source='all', project_only=False,
+                     small_only=False, format_filter='', task_type='all', work_mode='all', route=None,
+                     include_duplicates=True, live_only=False):
         conditions=[]; args=[]
         if route in ('KEEP', 'REVIEW', 'REJECT'):
             conditions.append(f'{EFFECTIVE_ROUTE}=?'); args.append(route)
@@ -268,9 +280,11 @@ class Store:
             conditions.append("EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(COALESCE(verified_configs,config_names)) THEN COALESCE(verified_configs,config_names) ELSE '[]' END) WHERE value=?)")
             args.append(config)
         if task_type != 'all':
-            conditions.append("task_type=?" if task_type != 'pending' else "task_type=''")
+            conditions.append(f"({TASK_KIND})=?" if task_type != 'pending' else f"({TASK_KIND})=''")
             if task_type != 'pending':
                 args.append(task_type)
+        if work_mode != 'all':
+            conditions.append(f'({TASK_KIND})=?'); args.append(WORK_MODES[work_mode])
         if only_fav:
             conditions.append('favorite=1')
         if source != 'all':
@@ -287,12 +301,33 @@ class Store:
         elif format_filter == 'other_jobs':
             conditions.append("source IN ('hh','superjob','habr_career') AND project_type<>?")
             args.append(PROJECT_FORMAT)
+        return (' WHERE ' + ' AND '.join(conditions) if conditions else ''), args
+
+    @staticmethod
+    def _fold(con):
+        con.create_function('fold', 1, lambda value: value.casefold().replace('ё', 'е'))
+
+    def feed_counts(self, status='all', work_mode='all', **filters):
+        where, args = self._lead_filter(status=status, **filters)
+        summary_where, summary_args = self._lead_filter(work_mode=work_mode, **filters)
+        with self.connect() as con:
+            self._fold(con)
+            modes = dict(con.execute(f'SELECT ({TASK_KIND}),COUNT(*) FROM leads{where} GROUP BY 1', args).fetchall())
+            row = con.execute(f'''SELECT COUNT(*) total, COALESCE(SUM({EFFECTIVE_ROUTE}='KEEP' OR
+                ({EFFECTIVE_ROUTE}='' AND score>=60)),0) promising,
+                COALESCE(SUM(project_type=?),0) projects, COALESCE(SUM(demo=1),0) demo
+                FROM leads{summary_where}''', (PROJECT_FORMAT, *summary_args)).fetchone()
+        counts = {name: modes.get(kind, 0) for name, kind in WORK_MODES.items()}
+        return {**dict(row), 'modes': counts, 'matched': counts[work_mode] if work_mode != 'all' else sum(modes.values())}
+
+    def list(self, search='', status='all', config='all', sort='score', only_fav=False, *, limit=500, offset=0, **filters):
+        where, args = self._lead_filter(search, status, config, only_fav, **filters)
         published = "julianday(CASE WHEN substr(published_at,-5,1) IN ('+','-') THEN substr(published_at,1,length(published_at)-2)||':'||substr(published_at,-2) ELSE published_at END)"
         order = {'score': 'COALESCE(commercial_rank,score) DESC,id DESC', 'newest': f'{published} DESC,id DESC',
                  'oldest': f'{published} IS NULL,{published},id'}.get(sort, 'score DESC,id DESC')
         with self.connect() as con:
-            con.create_function('fold', 1, lambda value: value.casefold().replace('ё', 'е'))
-            rows=con.execute('SELECT * FROM leads'+(' WHERE '+' AND '.join(conditions) if conditions else '')+
+            self._fold(con)
+            rows=con.execute('SELECT * FROM leads'+where+
                              ' ORDER BY '+order+' LIMIT ? OFFSET ?', (*args, -1 if limit is None else limit, offset)).fetchall()
         return [self.unpack(r) for r in rows]
 

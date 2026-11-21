@@ -8,8 +8,8 @@
   <meta name="description" content="Radar Project — поиск проектов, заказов и вакансий в одном рабочем пространстве.">
   <title>Radar Project</title>
   <link rel="icon" type="image/svg+xml" href="/static/radar-mark.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=lead-classification-5">
-  <script src="/static/app.js?v=lead-classification-5" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=work-mode-1">
+  <script src="/static/app.js?v=work-mode-1" defer></script>
 </head>
 <body>
 <div class="app-shell">
@@ -24,6 +24,10 @@
       <button data-tab="promising" class="nav-button" aria-pressed="false"><span class="nav-icon" aria-hidden="true">◇</span> Перспективные <span id="nav-promising" class="nav-count">—</span></button>
       <button data-tab="chat" class="nav-button" aria-pressed="false"><span class="nav-icon" aria-hidden="true">▤</span> Чат</button>
     </nav>
+    <div class="work-mode" role="group" aria-label="Рабочий режим" id="work-mode">
+      <button type="button" data-mode="dev" aria-pressed="false" title="Разработка">DEV <span id="count-dev">—</span></button>
+      <button type="button" data-mode="cons" aria-pressed="false" title="Консультации">CONS <span id="count-cons">—</span></button>
+    </div>
     </div>
   </header>
   <main class="workspace">

@@ -12,6 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as d:
     base='http://127.0.0.1:18765'
     env={**os.environ,'RADAR_DB_PATH':str(Path(d)/'browser.sqlite3')}
+    env.update(RADAR_MVP_ENABLED='0', RADAR_POLL_SOURCES='', RADAR_DAILY_BACKUP_DIR='', RADAR_TELEGRAM_BOT_TOKEN='')
     for key in ('HH_USER_AGENT','HH_ACCESS_TOKEN','HH_CLIENT_ID','HH_CLIENT_SECRET','OPENROUTER_API_KEY','PLUSVIBE_API_KEY','SUPERJOB_APP_KEY'):
         env[key]=''
     proc=subprocess.Popen([sys.executable,'-B','main.py','--port','18765','--no-browser'],cwd=ROOT,env=env)
@@ -237,7 +238,9 @@ with tempfile.TemporaryDirectory() as d:
             expect(osv).to_be_visible()
             page.set_viewport_size({'width':1470,'height':965})
             page.locator('#chat-message').fill('Мой черновик')
+            answers_before = page.locator('.chat-answer').count()
             page.get_by_role('button',name='Топ-5 заказов').click()
+            expect(page.locator('.chat-answer')).to_have_count(answers_before + 1)
             expect(page.locator('.chat-answer').last.locator('.chat-card')).to_have_count(5)
             expect(page.locator('#chat-message')).to_have_value('Мой черновик')
             assert not model_calls, 'A plain top-five request contacted the model'
@@ -246,7 +249,9 @@ with tempfile.TemporaryDirectory() as d:
                 '## Подборка\n**1. Другая формулировка**\nhttps://1clancer.ru/task/90010\n'
                 '**2. Ещё один вариант**\nhttps://1clancer.ru/task/90011'}))
             page.locator('#chat-message').fill('Подбери варианты для БП')
+            expect(page.locator('.chat-send')).to_be_enabled()
             page.locator('#chat-message').press('Enter')
+            expect(page.locator('.chat-answer')).to_have_count(answers_before + 2)
             expect(page.locator('.chat-answer').last.locator('.chat-card')).to_have_count(2)
             expect(page.locator('.chat-answer').last).not_to_contain_text('**')
             assert len(model_calls) == 1

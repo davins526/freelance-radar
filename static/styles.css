@@ -57,6 +57,13 @@ h1, h2, h3, p { margin: 0; }
 .nav-button.active { background: #ffffff13; border-color: #ffffff1c; color: var(--ink); }
 .nav-icon { width: 21px; flex: none; text-align: center; font-size: 18px; line-height: 1; }
 .nav-count { color: var(--soft); font: 11px var(--mono); }
+.work-mode { justify-self: end; display: flex; gap: 3px; white-space: nowrap; }
+.work-mode button { padding: 7px 8px; min-height: 36px; border: 1px solid #ffffff30; border-radius: 9px; background: #181818; color: var(--ink); font: 12px var(--mono); }
+.work-mode button[aria-pressed="true"] { background: #ededed; color: #171717; }
+.preview-read-only [data-tab="chat"], .preview-read-only .head-actions, .preview-read-only .tool-actions,
+.preview-read-only #empty-import, .preview-read-only #favorite-lead, .preview-read-only .lead-status,
+.preview-read-only #lead-company, .preview-read-only #lead-processing, .preview-read-only #lead-consult,
+.preview-read-only #review-route, .preview-read-only #tab-reply { display: none !important; }
 .workspace { min-width: 0; }
 .main-content { max-width: 1510px; margin-inline: auto; padding: 28px var(--gutter) 22px; }
 .chat-view { min-height: calc(100svh - 70px); display: grid; place-items: center; padding: 24px var(--gutter) 48px; }

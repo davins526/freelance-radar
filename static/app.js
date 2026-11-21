@@ -1,6 +1,8 @@
 (() => {
   'use strict';
-  const state = {tab:'all', search:'', taskType:'all', config:'all', source:'all', project:'0', sort:'score', route:'feed', items:[], current:null};
+  const state = {tab:'all', search:'', taskType:'all', config:'all', source:'all', project:'0', sort:'score', route:'feed', mode:'all', items:[], current:null};
+  const modeKey = 'radar.workMode';
+  try {const saved = localStorage.getItem(modeKey); if (['dev','cons'].includes(saved)) state.mode = saved;} catch {}
   let runtime = {};
   const sources = {fl:'FL.ru', '1clancer':'1CLancer', freelancehunt:'Freelancehunt', hh:'HeadHunter',
     superjob:'SuperJob', weblancer:'Weblancer', yellowhub:'YellowHub', openradar:'OpenRadar',
@@ -22,6 +24,17 @@
   ];
   const pageSize = 100;
   const $ = id => document.getElementById(id);
+  const modeButtons = [...$('work-mode').querySelectorAll('[data-mode]')];
+  function syncMode() {
+    for (const button of modeButtons) button.setAttribute('aria-pressed', String(button.dataset.mode === state.mode));
+  }
+  syncMode();
+  for (const button of modeButtons) button.addEventListener('click', () => {
+    state.mode = state.mode === button.dataset.mode ? 'all' : button.dataset.mode;
+    syncMode();
+    try {localStorage.setItem(modeKey, state.mode);} catch {}
+    refresh();
+  });
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtDate = value => (value && /^\d{4}-\d{2}-\d{2}/.test(value)) ? value.slice(8,10)+'.'+value.slice(5,7)+'.'+value.slice(0,4) : 'без даты';
   const statuses = {new:'Новый',ready:'Готов к работе',contacted:'Был контакт',client:'Стал клиентом',failed_interview:'Не прошёл собеседование',no_response:'Игнорирует',rejected:'Не подходит',considering:'В работе (раньше)',applied:'Отклик отправлен (раньше)'};
@@ -93,12 +106,13 @@
     return `${amount} ${unit}`.trim();
   }
   function rowHtml(item) {
+    const task = taskTypes[item.effective_task_type ?? item.task_type];
     const conf = (item.config_names || []).slice(0,2).map(badge).join('') || '<span class="muted-text">—</span>';
     const score = item.commercial?.attractiveness ?? (item.route ? null : item.score);
     let scoreClass = score>=60?'':score>=40?'score-mid':'score-low';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
-      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${item.task_type ? `<span class="chip task-chip">${escapeHtml(taskTypes[item.task_type])}</span>` : ''}</span></span>
+      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? `<span class="chip task-chip">${escapeHtml(task)}</span>` : ''}</span></span>
       <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}">${Number.isFinite(score) ? `${score}<span class="score-max">/100</span>` : '—'}</span></span>
       <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
@@ -106,7 +120,7 @@
     if (state.tab === 'chat') return;
     const request = ++refreshId;
     const q = new URLSearchParams({q:state.search, status:state.tab, config:state.config, source:state.source,
-      project:state.project, task_type:state.taskType, sort:state.sort, route:state.route, limit:pageSize, offset:append?state.items.length:0});
+      project:state.project, task_type:state.taskType, sort:state.sort, route:state.route, work_mode:state.mode, counts:'1', limit:pageSize, offset:append?state.items.length:0});
     const more = $('load-more');
     more.disabled = true;
     try {
@@ -115,14 +129,16 @@
       classifiedCount = stats.classified;
       pipelineRevision = stats.revision;
       state.items=append ? state.items.concat(leads.items) : leads.items;
-      $('stat-total').textContent=stats.total;
-      $('stat-promising').textContent=stats.promising;
-      $('stat-projects').textContent=stats.projects;
-      $('nav-total').textContent=stats.total;
-      $('nav-promising').textContent=stats.promising;
+      const counts = leads.counts || stats;
+      $('stat-total').textContent=counts.total;
+      $('stat-promising').textContent=counts.promising;
+      $('stat-projects').textContent=counts.projects;
+      $('nav-total').textContent=counts.total;
+      $('nav-promising').textContent=counts.promising;
+      for (const mode of ['dev','cons']) $('count-'+mode).textContent=counts.modes?.[mode] ?? '—';
       $('queue-count').textContent=`Очередь: ${stats.queued_jobs ?? 0}`;
       $('commercial-stats').textContent = runtime.mvp ? `Уникальные: ${stats.unique_leads} · REVIEW: ${stats.decisions?.REVIEW || 0} · REJECT: ${stats.decisions?.REJECT || 0} · Досье: ${stats.dossiers} · Заказы за 7 дней: ${stats.outcomes?.events?.won?.leads || 0}` : '';
-      $('results-count').textContent=`(${state.items.length}${leads.has_more ? '+' : ''})`;
+      $('results-count').textContent=`(${counts.matched ?? state.items.length})`;
       $('demo-indicator').textContent=stats.demo ? `${stats.demo} демонстрационных объявлений — не реальные заказы` : '';
       const rows = leads.items.map(rowHtml).join('');
       if (append) $('lead-list').insertAdjacentHTML('beforeend', rows);
@@ -182,7 +198,7 @@
       const preview = description.replace(/\s+/g,' ').slice(0,320).replace(/\s+\S*$/, '');
       const longDescription = description.length > 420 || description.split('\n').length > 6;
       const facts = [
-        ['Тип задачи',taskTypes[item.task_type]],
+        ['Тип задачи',taskTypes[item.effective_task_type ?? item.task_type]],
         ['Заказчик',item.employer],
         [item.classification_verified ? 'Теги проверены ИИ' : 'Предварительные теги',
           (item.config_names || []).join(', ') || (item.classification_verified ? 'Без тегов' : '')],
@@ -308,6 +324,7 @@
         await refresh();
       });
       (async()=>{
+        if (runtime.read_only) return;
         try {
           const org=await getJson(`/api/v1/organizations/${item.organization_id}`);
           if (!orgPanel.isConnected) return;
@@ -333,6 +350,7 @@
         } catch(err){orgPanel.textContent='Информация об организации недоступна';}
       })();
       async function loadHistory(){
+        if (runtime.read_only) return;
         try {const results=await getJson(`/api/v1/leads/${item.id}/history`);
           const boundary = results.items.findIndex(e=>e.type==='pipeline_queued' || e.type==='source_updated');
           const run = boundary >= 0 && results.items[boundary].type==='pipeline_queued' ? results.items.slice(0,boundary) : [];
@@ -637,6 +655,7 @@
     });
     state.tab=button.dataset.tab;
     const chatOpen = state.tab === 'chat';
+    $('work-mode').classList.toggle('hidden', chatOpen);
     $('leads-view').classList.toggle('hidden', chatOpen);
     $('chat-view').classList.toggle('hidden', !chatOpen);
     if (chatOpen) {
@@ -739,7 +758,7 @@
 
   function chatOrderCard(item) {
     const href = safeUrl(item.url);
-    const task = taskTypes[item.task_type];
+    const task = taskTypes[item.effective_task_type ?? item.task_type];
     const platform = (item.source === 'openradar' && orderHost(href)) || sources[item.source] || item.source || 'Не указана';
     const title = item.title.replace(titlePrice, '').trim() || item.title;
     const budget = salaryAmount(item);
@@ -842,12 +861,19 @@
   $('demo-clear').addEventListener('click',async()=>{if(!confirm('Удалить вымышленные демо-объявления? Реальные и вручную добавленные записи сохранятся.'))return;try{const x=await postJson('/api/demo/clear');await refresh();toast(`Удалено ${x.removed} демо-записей`)}catch(e){toast(e.message,true)}});
   $('export-button').addEventListener('click',()=>{$('export-menu').classList.toggle('hidden')});
   document.addEventListener('click',e=>{if(!e.target.closest('.drop-wrap'))$('export-menu').classList.add('hidden')});
-  getJson('/api/ai/status').then(s=>{
+  function showAIStatus(s) {
     const label=$('ai-state');
     label.textContent=s.enabled ? `Ключ ${s.provider} указан` : 'Локальный анализ';
     if(s.enabled) label.title=`Анализ · ${s.model}\nКонсультация · ${s.consult_model}`;
-  }).catch(()=>{$('ai-state').textContent='Режим анализа не определён';});
-  getJson('/api/v1/runtime').then(data=>{ runtime=data; $('route-filter').classList.toggle('hidden',!runtime.mvp); if(runtime.mvp) refresh(); }).catch(()=>{});
+  }
+  getJson('/api/v1/runtime').then(data=>{
+    runtime=data;
+    document.body.classList.toggle('preview-read-only', data.read_only === true);
+    $('route-filter').classList.toggle('hidden',!runtime.mvp || runtime.read_only);
+    if(runtime.read_only) $('ai-state').textContent='Тестовый режим · только просмотр';
+    else getJson('/api/ai/status').then(showAIStatus).catch(()=>{$('ai-state').textContent='Режим анализа не определён';});
+    if(runtime.mvp) refresh();
+  }).catch(()=>{});
   refresh();
   const initialLead = new URLSearchParams(location.search).get('lead');
   if (/^\d{1,15}$/.test(initialLead || '')) openLead(Number(initialLead));

@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import time
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -21,6 +22,7 @@ from .transport import NETWORK_ERRORS, network_message, read_response, retry_aft
 from .marketplaces import collect_freelance_ru, collect_weblancer
 from .search import DEFAULT_FL_FILTERS, PROJECT_FORMAT, SMALL_PROJECT, build_query, matches_budget, split_terms, text_matcher
 from .settings import flag
+from .intake import describe as describe_intake
 
 LABELS = {'fl': 'FL.ru', '1clancer': '1CLancer', 'freelancehunt': 'Freelancehunt',
           'hh': 'HeadHunter', 'superjob': 'SuperJob', 'weblancer': 'Weblancer',
@@ -53,6 +55,8 @@ class SearchOptions:
     maximum: int
     currency: str
     small_only: bool
+    scoped_match: Callable[[str], bool] = lambda _: False
+    excluded_match: Callable[[str], bool] | None = None
 
 
 def hh_api_configured():
@@ -80,31 +84,36 @@ def source_status():
              'note': notes.get(source, '')} for source, name in LABELS.items()]
 
 
-def read_json(source, url, params, *, headers=None, credentials=None, response_type=dict):
+def read_json(source, url, params, *, headers=None, credentials=None, response_type=dict,
+              timeouts=None, attempts=2):
     name = LABELS[source]
     request = Request(f'{url}?{urlencode(params)}', headers={
         'Accept': 'application/json', 'User-Agent': 'OneCLeadRadar/0.4', **(headers or {})})
     for key, value in (credentials or {}).items():
         request.add_unredirected_header(key, value)
-    try:
-        raw = read_response(request, urlopen, 2_000_000)
-        if len(raw) > 2_000_000:
-            raise ValueError('Oversized API response')
-        data = json.loads(raw)
-        if not isinstance(data, response_type):
-            raise ValueError('Unexpected API structure')
-        return data
-    except HTTPError as error:
-        error.close()
-        hint = {401: 'Проверьте доступ к API.', 403: 'Проверьте права приложения.',
-                429: 'Повторите поиск позже.'}.get(error.code, '')
-        if error.code == 401 and source == 'freelancehunt':
-            hint = 'Проверьте FREELANCEHUNT_API_TOKEN в .env.'
-        raise SourceError(f'{name}: HTTP {error.code}. {hint}'.strip()) from error
-    except NETWORK_ERRORS as error:
-        raise SourceError(f'{name}: API недоступен, {network_message(error)}.') from error
-    except ValueError as error:
-        raise SourceError(f'{name}: ответ API в неожиданном формате.') from error
+    for attempt in range(1, max(1, attempts) + 1):
+        try:
+            raw = read_response(request, urlopen, 2_000_000, timeouts or (8, 12))
+            if len(raw) > 2_000_000:
+                raise ValueError('Oversized API response')
+            data = json.loads(raw)
+            if not isinstance(data, response_type):
+                raise ValueError('Unexpected API structure')
+            return data
+        except HTTPError as error:
+            error.close()
+            hint = {401: 'Проверьте доступ к API.', 403: 'Проверьте права приложения.',
+                    429: 'Повторите поиск позже.'}.get(error.code, '')
+            if error.code == 401 and source == 'freelancehunt':
+                hint = 'Проверьте FREELANCEHUNT_API_TOKEN в .env.'
+            raise SourceError(f'{name}: HTTP {error.code}. {hint}'.strip()) from error
+        except NETWORK_ERRORS as error:
+            if attempt < attempts:
+                time.sleep(2 * attempt)
+                continue
+            raise SourceError(f'{name}: API недоступен, {network_message(error)}.') from error
+        except ValueError as error:
+            raise SourceError(f'{name}: ответ API в неожиданном формате.') from error
 
 
 def public_link(value, domain=None):
@@ -203,7 +212,7 @@ def collect_yellowhub(options):
 def collect_openradar(options):
     rows = read_json('openradar', 'https://openradar.fun/api/leads',
                      {'q': split_terms(options.required)[0], 'type': 'gig', 'limit': 100},
-                     response_type=list)
+                     response_type=list, timeouts=(12, 25))
     leads = {}
     for row in rows:
         if not isinstance(row, dict) or row.get('type') != 'gig' or not row.get('id') or row.get('votes_closed'):
@@ -307,7 +316,9 @@ def search_inputs(data):
     excludes = filters.get('exclude', DEFAULT_FL_FILTERS['exclude'])
     if any(not isinstance(value, str) or len(value) > 500 for value in (required, any_words, excludes)):
         raise ValueError('Введите до 500 символов в каждом поле поиска')
-    match = text_matcher(required, any_words, excludes)
+    scoped_match = text_matcher(required, any_words, '')
+    excluded = [text_matcher(term, '', '') for term in split_terms(excludes)]
+    match = (lambda _: True) if flag('RADAR_MVP_ENABLED') else text_matcher(required, any_words, excludes)
     limit = int(data.get('limit', 30))
     minimum = int(filters.get('min_budget') or 0)
     maximum = int(filters.get('max_budget') or 0)
@@ -319,7 +330,8 @@ def search_inputs(data):
     if not re.fullmatch(r'[A-Z]{3}', currency):
         raise ValueError('Укажите трёхбуквенный код валюты')
     return SearchOptions(required, any_words, excludes, match, limit, minimum, maximum, currency,
-                         filters.get('small_only') is True)
+                         filters.get('small_only') is True, scoped_match,
+                         (lambda text: any(check(text) for check in excluded)) if excluded else None)
 
 
 def collect_hh(queries, limit, *, project_only=False, client_factory=None):
@@ -328,7 +340,8 @@ def collect_hh(queries, limit, *, project_only=False, client_factory=None):
 
 def iter_hh(queries, limit, *, project_only=False, client_factory=None):
     if not client_factory and not hh_api_configured():
-        yield from collect_rss(queries, limit_per_query=limit, max_details=30, project_only=project_only)
+        yield from collect_rss(queries, limit_per_query=limit, max_details=30, project_only=project_only,
+                               search_fields=('name', 'description') if flag('RADAR_MVP_ENABLED') else ('name',))
         return
     client = client_factory() if client_factory else HHClient.from_environment()
     options = {'limit_per_query': limit, 'max_details': 30}
@@ -341,7 +354,7 @@ def iter_hh(queries, limit, *, project_only=False, client_factory=None):
 
 def collect(source, options: SearchOptions, client_factory=None):
     if source == 'hh':
-        query = build_query(options.required, options.any_words, options.excludes)
+        query = build_query(options.required, options.any_words, '' if flag('RADAR_MVP_ENABLED') else options.excludes)
         leads = iter_hh([query], 30, project_only=not flag('RADAR_MVP_ENABLED'), client_factory=client_factory)
     elif source == 'superjob':
         leads = collect_superjob(options.required, options.match)
@@ -362,8 +375,8 @@ def collect(source, options: SearchOptions, client_factory=None):
     else:
         raise ValueError('Неизвестная площадка')
     if flag('RADAR_MVP_ENABLED'):
-        # UI filters are not rejection decisions in the commercial intake.
-        return islice(leads, options.limit)
+        # Keep the adapter's bounded window. Quota applies to new jobs, not retained rows.
+        return ({**lead, 'intake': describe_intake(lead, options)} for lead in leads)
     return islice((lead for lead in leads if lead['project_type'] == PROJECT_FORMAT
             and (not options.small_only or lead['complexity'] == SMALL_PROJECT)
             and (source in ('hh', 'superjob') or matches_budget(lead, options.minimum, options.maximum, options.currency))), options.limit)

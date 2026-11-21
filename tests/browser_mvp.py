@@ -19,7 +19,9 @@ from radar.storage import Store
 
 FEED = ('''<rss><channel><item><title>1С ЖКХ: добавить колонку</title>
 <description>Изменить отчёт, бюджет не указан.</description>
-<link>https://www.fl.ru/projects/123</link></item></channel></rss>''').encode()
+<link>https://www.fl.ru/projects/123</link></item>
+<item><title>Фото пейзажа</title><description>Подробности в переписке</description>
+<link>https://www.fl.ru/projects/124</link></item></channel></rss>''').encode()
 
 
 class Writer:
@@ -50,6 +52,9 @@ def main():
                     page.on('pageerror', lambda error: errors.append(str(error)))
                     base = f'http://127.0.0.1:{server.server_port}'
                     page.goto(base)
+                    expect(page.locator('#demo-seed')).to_have_count(0)
+                    expect(page.locator('#demo-clear')).to_have_count(0)
+                    expect(page.locator('#scheduler-bar')).to_be_visible()
                     expect(page.locator('#route-filter')).to_be_visible()
                     expect(page.locator('.lead-row')).to_have_count(0)
                     page.locator('#sources-open').click()
@@ -60,8 +65,9 @@ def main():
                     page.locator('#scan-preset-1c').click()
                     page.locator('#scan-budget').fill('5000')
                     page.locator('#scan-form button[type=submit]').click()
-                    expect(page.locator('#scan-progress')).to_contain_text('новых 1', timeout=8000)
+                    expect(page.locator('#scan-progress')).to_contain_text('новых 2', timeout=8000)
                     page.locator('#close-dialog').click()
+                    expect(page.locator('.lead-row')).to_have_count(1)
                     assert process_batch(store)[0]['status'] == 'completed'
                     page.locator('#route-filter').select_option('REVIEW')
                     expect(page.locator('.lead-row')).to_have_count(1)
@@ -80,6 +86,14 @@ def main():
                     assert posted.value.status == 201
                     assert store.outcome_summary()['events']['payment']['rub_minor'] == 12345
                     assert 'sent' not in store.outcome_summary()['events']
+                    page.locator('#close-dialog').click()
+                    page.locator('#route-filter').select_option('intake')
+                    landscape = page.get_by_role('button', name='Открыть: Фото пейзажа')
+                    expect(landscape).to_be_visible()
+                    landscape.click()
+                    page.get_by_role('tab',name='Разбор').click()
+                    page.get_by_text('Первичный отбор · Не поставлено в очередь').click()
+                    expect(page.get_by_text('Нет признаков работы или экосистемы 1С')).to_be_visible()
                     assert errors == [], errors
                     browser.close()
             finally:
@@ -88,7 +102,7 @@ def main():
                 thread.join(timeout=3)
                 for worker in runtime.threads:
                     worker.join(timeout=3)
-    print('MVP BROWSER SMOKE: OK — async RSS run, REVIEW, dossier, Writer, payment without sending')
+    print('MVP BROWSER SMOKE: OK — async RSS run, intake audit, REVIEW, Writer, payment without sending')
 
 
 if __name__ == '__main__':

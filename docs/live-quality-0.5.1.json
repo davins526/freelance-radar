@@ -1,0 +1,39 @@
+{
+ "dossiers": 27,
+ "violations": [],
+ "categories": {
+  "development": 19,
+  "consultation": 7,
+  "other": 1
+ },
+ "kinds": {
+  "support": 2,
+  "setup": 5,
+  "integration": 10,
+  "customization": 4,
+  "other": 1,
+  "development": 1,
+  "consultation": 4
+ },
+ "recommendations": {
+  "review": 26,
+  "decline": 1
+ },
+ "facts": 100,
+ "facts_valid": 100,
+ "systems": 51,
+ "systems_valid": 51,
+ "budget_claims": 0,
+ "budget_invalid": 0,
+ "deadline_claims": 0,
+ "deadline_invalid": 0,
+ "hours_claims": 0,
+ "empty_expected": 0,
+ "fact_validity": 1.0,
+ "system_validity": 1.0,
+ "dev_cons": {
+  "development": 19,
+  "consultation": 7,
+  "other": 1
+ }
+}

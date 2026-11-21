@@ -1,0 +1,435 @@
+{
+  "generated_at": "2026-11-21T13:48:55+00:00",
+  "database": "live-051-final.sqlite3",
+  "config": {
+    "RADAR_CLOUD_SOURCES": "openradar,freelancehunt",
+    "RADAR_POLL_LIMIT": "30",
+    "RADAR_SCHEDULE_JEV_CAP": "15",
+    "RADAR_SCHEDULE_DEEP_CAP": "8",
+    "RADAR_DAILY_MODEL_CALLS": "120"
+  },
+  "cycles": [
+    {
+      "cycle": 1,
+      "run_id": 1,
+      "status": "finished",
+      "summary": {
+        "sources": [
+          {
+            "source": "openradar",
+            "scanned": 51,
+            "added": 51,
+            "updated": 0,
+            "existing": 0,
+            "queued": 30,
+            "deferred": 21,
+            "no_signal": 0
+          },
+          {
+            "source": "freelancehunt",
+            "scanned": 50,
+            "added": 50,
+            "updated": 0,
+            "existing": 0,
+            "queued": 0,
+            "deferred": 0,
+            "no_signal": 50
+          }
+        ],
+        "errors": [],
+        "stop": "caps_reached",
+        "jev_calls": 15,
+        "deep_calls": 8,
+        "dossiers": 8,
+        "added": 101,
+        "tokens": 44756,
+        "errors_count": 0,
+        "duration_s": 102.9
+      },
+      "delta": {
+        "calls": 23,
+        "tokens": 44756,
+        "errors": 0
+      },
+      "snapshot": {
+        "leads": 101,
+        "feed": 51,
+        "routes": {
+          "KEEP": 2,
+          "REVIEW": 15
+        },
+        "jobs": {
+          "completed": 25,
+          "queued": 20
+        },
+        "dossiers": 8,
+        "versions": 101,
+        "duplicate_job_groups": [],
+        "integrity": "ok",
+        "foreign_key_rows": 0,
+        "modes": {
+          "dev": 5,
+          "cons": 2
+        },
+        "top": [
+          {
+            "id": 27,
+            "rank": 62,
+            "type": "development",
+            "title": "1С:УНФ — донастройка и переход двух сотрудников"
+          },
+          {
+            "id": 22,
+            "rank": 56,
+            "type": "development",
+            "title": "1с база перестала включаться после сбоя"
+          },
+          {
+            "id": 38,
+            "rank": 56,
+            "type": "consultation",
+            "title": "Полная настройка 1С. TechDoc"
+          },
+          {
+            "id": 36,
+            "rank": 55,
+            "type": "development",
+            "title": "Исправить базу данных"
+          },
+          {
+            "id": 26,
+            "rank": 52,
+            "type": "development",
+            "title": "Настроить синхронизацию товаров между 1С:УТП и Prom.ua + корректный каталог"
+          }
+        ],
+        "models": {
+          "stages": {
+            "deep": {
+              "calls": 8,
+              "ok": 8,
+              "errors": 0,
+              "tokens": 16018,
+              "cost": 0,
+              "avg_ms": 5249,
+              "last_call": "2026-11-21 13:50:31"
+            },
+            "qualify": {
+              "calls": 15,
+              "ok": 15,
+              "errors": 0,
+              "tokens": 28738,
+              "cost": 0,
+              "avg_ms": 1680,
+              "last_call": "2026-11-21 13:49:48"
+            }
+          },
+          "calls": 23,
+          "ok": 23,
+          "errors": 0,
+          "tokens": 44756,
+          "cost": 0
+        }
+      },
+      "rest": {
+        "ids_match": true,
+        "total": 51,
+        "modes": {
+          "dev": 5,
+          "cons": 2
+        },
+        "filtered": {
+          "dev": 5,
+          "cons": 2
+        }
+      }
+    },
+    {
+      "cycle": 2,
+      "run_id": 2,
+      "status": "finished",
+      "summary": {
+        "sources": [
+          {
+            "source": "openradar",
+            "scanned": 51,
+            "added": 0,
+            "updated": 0,
+            "existing": 51,
+            "queued": 0,
+            "deferred": 21,
+            "no_signal": 0
+          },
+          {
+            "source": "freelancehunt",
+            "scanned": 50,
+            "added": 1,
+            "updated": 0,
+            "existing": 49,
+            "queued": 0,
+            "deferred": 0,
+            "no_signal": 50
+          }
+        ],
+        "errors": [],
+        "stop": "caps_reached",
+        "jev_calls": 12,
+        "deep_calls": 8,
+        "dossiers": 8,
+        "added": 1,
+        "tokens": 38439,
+        "errors_count": 0,
+        "duration_s": 150.3
+      },
+      "delta": {
+        "calls": 20,
+        "tokens": 38439,
+        "errors": 0
+      },
+      "snapshot": {
+        "leads": 102,
+        "feed": 51,
+        "routes": {
+          "KEEP": 7,
+          "REVIEW": 23
+        },
+        "jobs": {
+          "completed": 46,
+          "queued": 11
+        },
+        "dossiers": 16,
+        "versions": 102,
+        "duplicate_job_groups": [],
+        "integrity": "ok",
+        "foreign_key_rows": 0,
+        "modes": {
+          "dev": 13,
+          "cons": 2
+        },
+        "top": [
+          {
+            "id": 27,
+            "rank": 62,
+            "type": "development",
+            "title": "1С:УНФ — донастройка и переход двух сотрудников"
+          },
+          {
+            "id": 51,
+            "rank": 62,
+            "type": "development",
+            "title": "Доработка интеграции 1С УНФ с API Новой почты"
+          },
+          {
+            "id": 48,
+            "rank": 60,
+            "type": "development",
+            "title": "Подключение и настройка ТСД к 1С УТ11,5"
+          },
+          {
+            "id": 22,
+            "rank": 56,
+            "type": "development",
+            "title": "1с база перестала включаться после сбоя"
+          },
+          {
+            "id": 38,
+            "rank": 56,
+            "type": "consultation",
+            "title": "Полная настройка 1С. TechDoc"
+          }
+        ],
+        "models": {
+          "stages": {
+            "deep": {
+              "calls": 16,
+              "ok": 16,
+              "errors": 0,
+              "tokens": 32123,
+              "cost": 0,
+              "avg_ms": 5594,
+              "last_call": "2026-11-21 13:54:19"
+            },
+            "qualify": {
+              "calls": 27,
+              "ok": 27,
+              "errors": 0,
+              "tokens": 51072,
+              "cost": 0,
+              "avg_ms": 1531,
+              "last_call": "2026-11-21 13:53:29"
+            }
+          },
+          "calls": 43,
+          "ok": 43,
+          "errors": 0,
+          "tokens": 83195,
+          "cost": 0
+        }
+      },
+      "rest": {
+        "ids_match": true,
+        "total": 51,
+        "modes": {
+          "dev": 13,
+          "cons": 2
+        },
+        "filtered": {
+          "dev": 13,
+          "cons": 2
+        }
+      }
+    },
+    {
+      "cycle": 3,
+      "run_id": 3,
+      "status": "finished",
+      "summary": {
+        "sources": [
+          {
+            "source": "openradar",
+            "scanned": 51,
+            "added": 0,
+            "updated": 0,
+            "existing": 51,
+            "queued": 0,
+            "deferred": 21,
+            "no_signal": 0
+          },
+          {
+            "source": "freelancehunt",
+            "scanned": 50,
+            "added": 0,
+            "updated": 0,
+            "existing": 50,
+            "queued": 0,
+            "deferred": 0,
+            "no_signal": 50
+          }
+        ],
+        "errors": [],
+        "stop": "caps_reached",
+        "jev_calls": 0,
+        "deep_calls": 8,
+        "dossiers": 8,
+        "added": 0,
+        "tokens": 13940,
+        "errors_count": 0,
+        "duration_s": 53.6
+      },
+      "delta": {
+        "calls": 8,
+        "tokens": 13940,
+        "errors": 0
+      },
+      "snapshot": {
+        "leads": 102,
+        "feed": 51,
+        "routes": {
+          "KEEP": 7,
+          "REVIEW": 23
+        },
+        "jobs": {
+          "completed": 54,
+          "queued": 3
+        },
+        "dossiers": 24,
+        "versions": 102,
+        "duplicate_job_groups": [],
+        "integrity": "ok",
+        "foreign_key_rows": 0,
+        "modes": {
+          "dev": 18,
+          "cons": 5
+        },
+        "top": [
+          {
+            "id": 67,
+            "rank": 68,
+            "type": "consultation",
+            "title": "Научить работать в 1С унф, настроить отчеты"
+          },
+          {
+            "id": 59,
+            "rank": 65,
+            "type": "development",
+            "title": "Дополнение 1С с ТЗД"
+          },
+          {
+            "id": 56,
+            "rank": 64,
+            "type": "development",
+            "title": "Доработка РМК в типовой конфигурации 1С КА 2.5.27.88"
+          },
+          {
+            "id": 61,
+            "rank": 64,
+            "type": "consultation",
+            "title": "Бухгалтер — 1С-специалист или бухгалтер-аналитик с опытом работы именно с 1С:ERP 2.5…"
+          },
+          {
+            "id": 65,
+            "rank": 64,
+            "type": "development",
+            "title": "Допрацювання 1С з ТЗД"
+          }
+        ],
+        "models": {
+          "stages": {
+            "deep": {
+              "calls": 24,
+              "ok": 24,
+              "errors": 0,
+              "tokens": 46063,
+              "cost": 0,
+              "avg_ms": 5326,
+              "last_call": "2026-11-21 13:56:30"
+            },
+            "qualify": {
+              "calls": 27,
+              "ok": 27,
+              "errors": 0,
+              "tokens": 51072,
+              "cost": 0,
+              "avg_ms": 1531,
+              "last_call": "2026-11-21 13:53:29"
+            }
+          },
+          "calls": 51,
+          "ok": 51,
+          "errors": 0,
+          "tokens": 97135,
+          "cost": 0
+        }
+      },
+      "rest": {
+        "ids_match": true,
+        "total": 51,
+        "modes": {
+          "dev": 18,
+          "cons": 5
+        },
+        "filtered": {
+          "dev": 18,
+          "cons": 5
+        }
+      }
+    }
+  ],
+  "chrome": {
+    "ids_match": true,
+    "rows": 51,
+    "modes": {
+      "dev": 18,
+      "cons": 5
+    },
+    "js_errors": 0
+  },
+  "totals": {
+    "calls": 51,
+    "tokens": 97135,
+    "errors": 0,
+    "leads": 102,
+    "dossiers": 24,
+    "duplicates": 0
+  }
+}

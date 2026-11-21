@@ -1,0 +1,164 @@
+{
+  "generated_at": "2026-11-21T13:59:58+00:00",
+  "database": "live-051-final.sqlite3",
+  "config": {
+    "RADAR_CLOUD_SOURCES": "openradar,freelancehunt",
+    "RADAR_POLL_LIMIT": "30",
+    "RADAR_SCHEDULE_JEV_CAP": "15",
+    "RADAR_SCHEDULE_DEEP_CAP": "8",
+    "RADAR_DAILY_MODEL_CALLS": "120"
+  },
+  "cycles": [
+    {
+      "cycle": 1,
+      "run_id": 4,
+      "status": "finished",
+      "summary": {
+        "sources": [
+          {
+            "source": "openradar",
+            "scanned": 51,
+            "added": 0,
+            "updated": 0,
+            "existing": 51,
+            "queued": 0,
+            "deferred": 21,
+            "no_signal": 0
+          },
+          {
+            "source": "freelancehunt",
+            "scanned": 50,
+            "added": 1,
+            "updated": 0,
+            "existing": 49,
+            "queued": 0,
+            "deferred": 0,
+            "no_signal": 50
+          }
+        ],
+        "errors": [],
+        "stop": "queue_empty",
+        "jev_calls": 0,
+        "deep_calls": 3,
+        "dossiers": 3,
+        "added": 1,
+        "tokens": 7297,
+        "errors_count": 0,
+        "duration_s": 31.9
+      },
+      "delta": {
+        "calls": 3,
+        "tokens": 7297,
+        "errors": 0
+      },
+      "snapshot": {
+        "leads": 103,
+        "feed": 51,
+        "routes": {
+          "KEEP": 7,
+          "REVIEW": 23
+        },
+        "jobs": {
+          "completed": 57
+        },
+        "dossiers": 27,
+        "versions": 103,
+        "duplicate_job_groups": [],
+        "integrity": "ok",
+        "foreign_key_rows": 0,
+        "modes": {
+          "dev": 19,
+          "cons": 7
+        },
+        "top": [
+          {
+            "id": 67,
+            "rank": 68,
+            "type": "consultation",
+            "title": "Научить работать в 1С унф, настроить отчеты"
+          },
+          {
+            "id": 59,
+            "rank": 65,
+            "type": "development",
+            "title": "Дополнение 1С с ТЗД"
+          },
+          {
+            "id": 56,
+            "rank": 64,
+            "type": "development",
+            "title": "Доработка РМК в типовой конфигурации 1С КА 2.5.27.88"
+          },
+          {
+            "id": 61,
+            "rank": 64,
+            "type": "consultation",
+            "title": "Бухгалтер — 1С-специалист или бухгалтер-аналитик с опытом работы именно с 1С:ERP 2.5…"
+          },
+          {
+            "id": 65,
+            "rank": 64,
+            "type": "development",
+            "title": "Допрацювання 1С з ТЗД"
+          }
+        ],
+        "models": {
+          "stages": {
+            "deep": {
+              "calls": 27,
+              "ok": 27,
+              "errors": 0,
+              "tokens": 53360,
+              "cost": 0,
+              "avg_ms": 5428,
+              "last_call": "2026-11-21 14:00:23"
+            },
+            "qualify": {
+              "calls": 27,
+              "ok": 27,
+              "errors": 0,
+              "tokens": 51072,
+              "cost": 0,
+              "avg_ms": 1531,
+              "last_call": "2026-11-21 13:53:29"
+            }
+          },
+          "calls": 54,
+          "ok": 54,
+          "errors": 0,
+          "tokens": 104432,
+          "cost": 0
+        }
+      },
+      "rest": {
+        "ids_match": true,
+        "total": 51,
+        "modes": {
+          "dev": 19,
+          "cons": 7
+        },
+        "filtered": {
+          "dev": 19,
+          "cons": 7
+        }
+      }
+    }
+  ],
+  "chrome": {
+    "ids_match": true,
+    "rows": 51,
+    "modes": {
+      "dev": 19,
+      "cons": 7
+    },
+    "js_errors": 0
+  },
+  "totals": {
+    "calls": 54,
+    "tokens": 104432,
+    "errors": 0,
+    "leads": 103,
+    "dossiers": 27,
+    "duplicates": 0
+  }
+}

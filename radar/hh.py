@@ -17,10 +17,10 @@ BASE_URL = 'https://api.hh.ru'
 RSS_URL = 'https://hh.ru/search/vacancy/rss'
 
 
-def collect_rss(queries, *, limit_per_query=15, max_details=30, project_only=False):
+def collect_rss(queries, *, limit_per_query=15, max_details=30, project_only=False, search_fields=('name',)):
     leads = {}
     for query in queries:
-        params = {'text': query, 'search_field': 'name', 'order_by': 'publication_time',
+        params = {'text': query, 'search_field': search_fields, 'order_by': 'publication_time',
                   'enable_snippets': 'true', 'no_magic': 'true'}
         if project_only:
             params['employment_form'] = ('PROJECT', 'PART')

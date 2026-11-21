@@ -6,11 +6,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
 import threading
+import time
 from uuid import uuid4
 
 from .settings import flag, number, selected
 from .sources import LABELS
-from . import notifications
+from . import notifications, schedule
 
 LOG = logging.getLogger(__name__)
 
@@ -28,6 +29,43 @@ def setup(con):
     con.execute('''CREATE TABLE IF NOT EXISTS notices (
         lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE, kind TEXT NOT NULL, state TEXT NOT NULL,
         started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(lead_id,kind))''')
+    schedule.setup(con)
+
+
+def process_queue(store, jev_cap, deep_cap, max_seconds):
+    """Drain the job queue: new candidates first, then deep review, within caps."""
+    from .pipeline import process_one
+
+    started = time.monotonic()
+    baseline = store.model_usage()['stages']
+    stop = 'queue_empty'
+    interrupted = False
+    for stage, cap in (('qualify', jev_cap), ('deep', deep_cap)):
+        while time.monotonic() - started < max_seconds:
+            used = store.model_usage()['stages'].get(stage, {}).get('calls', 0) - \
+                baseline.get(stage, {}).get('calls', 0)
+            if used >= cap:
+                stop = 'caps_reached'
+                break
+            outcome = process_one(store, stages=(stage,))
+            if outcome is None:
+                stop = 'queue_empty'
+                break
+            if outcome.get('status') == 'retry_scheduled':
+                stop = 'provider_backoff'
+                interrupted = True
+                break
+        if interrupted:
+            break
+        if time.monotonic() - started >= max_seconds:
+            stop = 'time_budget'
+            break
+    final = store.model_usage()['stages']
+
+    def delta(stage):
+        return max(0, final.get(stage, {}).get('calls', 0) - baseline.get(stage, {}).get('calls', 0))
+
+    return {'stop': stop, 'jev_calls': delta('qualify'), 'deep_calls': delta('deep')}
 
 
 class Background:
@@ -35,6 +73,7 @@ class Background:
         self.store, self.scan = store, scan
         self.stop = threading.Event()
         self.threads = []
+        self.schedule = schedule.Scheduler(store, scan, process_queue)
 
     def enqueue(self, payload, *, due=False):
         group = uuid4().hex
@@ -98,12 +137,10 @@ class Background:
                 self.stop.wait(5)
 
     def scheduler(self):
+        self.schedule.recover()
         while not self.stop.is_set():
             try:
-                ids = [source for source in selected('RADAR_POLL_SOURCES') if source in LABELS]
-                if ids and flag('RADAR_MVP_ENABLED'):
-                    self.enqueue({'sources':ids, 'filters':{'required':os.getenv('RADAR_POLL_REQUIRED') or '1С'},
-                                  'limit':number('RADAR_POLL_LIMIT', 10, 1, 30), 'auto_pipeline':True}, due=True)
+                self.schedule.tick()
                 directory = os.getenv('RADAR_DAILY_BACKUP_DIR', '').strip()
                 if directory:
                     target = Path(directory) / f"radar-{datetime.now(timezone.utc).date().isoformat()}.sqlite3"
@@ -113,7 +150,7 @@ class Background:
                     notifications.step(self.store)
             except Exception:
                 LOG.warning('Ошибка планировщика источников')
-            self.stop.wait(10)
+            self.stop.wait(number('RADAR_SCHEDULE_TICK_SECONDS', 20, 5, 300))
 
     def start(self):
         if self.threads:

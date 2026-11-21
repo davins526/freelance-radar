@@ -26,14 +26,22 @@
   const $ = id => document.getElementById(id);
   const modeButtons = [...$('work-mode').querySelectorAll('[data-mode]')];
   function syncMode() {
-    for (const button of modeButtons) button.setAttribute('aria-pressed', String(button.dataset.mode === state.mode));
+    for (const button of modeButtons) {
+      const active = button.dataset.mode === state.mode;
+      button.setAttribute('aria-pressed', String(active));
+      button.title = active
+        ? `Сбросить режим ${button.dataset.mode.toUpperCase()}`
+        : (button.dataset.mode === 'dev' ? 'Показать только задачи на разработку' : 'Показать только консультации');
+    }
   }
   syncMode();
   for (const button of modeButtons) button.addEventListener('click', () => {
     state.mode = state.mode === button.dataset.mode ? 'all' : button.dataset.mode;
     syncMode();
     try {localStorage.setItem(modeKey, state.mode);} catch {}
-    refresh();
+    if (state.tab === 'chat') selectTab('all'); else refresh();
+    toast(state.mode === 'all' ? 'Показаны все задачи'
+      : `Режим ${button.dataset.mode.toUpperCase()} · ${button.dataset.mode === 'dev' ? 'разработка' : 'консультации'}`);
   });
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtDate = value => (value && /^\d{4}-\d{2}-\d{2}/.test(value)) ? value.slice(8,10)+'.'+value.slice(5,7)+'.'+value.slice(0,4) : 'без даты';
@@ -108,7 +116,7 @@
   function rowHtml(item) {
     const task = taskTypes[item.effective_task_type ?? item.task_type];
     const conf = (item.config_names || []).slice(0,2).map(badge).join('') || '<span class="muted-text">—</span>';
-    const score = item.commercial?.attractiveness ?? (item.route ? null : item.score);
+    const score = item.commercial?.attractiveness ?? item.score;
     let scoreClass = score>=60?'':score>=40?'score-mid':'score-low';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
@@ -142,8 +150,14 @@
       $('demo-indicator').textContent=stats.demo ? `${stats.demo} демонстрационных объявлений — не реальные заказы` : '';
       const rows = leads.items.map(rowHtml).join('');
       if (append) $('lead-list').insertAdjacentHTML('beforeend', rows);
-      else $('lead-list').innerHTML=rows || `<div class="empty-state"><h3>Ничего не найдено</h3><p>Измените фильтры, загрузите заказы или добавьте объявление вручную.</p><button class="btn btn-secondary" id="empty-import">+ Добавить объявление</button></div>`;
-      if (!state.items.length) $('empty-import')?.addEventListener('click', openImport);
+      else if (rows) $('lead-list').innerHTML=rows;
+      else {
+        const hint = state.mode === 'all'
+          ? 'Измените фильтры, загрузите заказы или добавьте объявление вручную.'
+          : `В режиме ${state.mode.toUpperCase()} пока нет квалифицированных задач. Запустите обработку или дождитесь автообновления — тип работы определяется по досье DeepSeek.`;
+        $('lead-list').innerHTML=`<div class="empty-state"><h3>Ничего не найдено</h3><p>${escapeHtml(hint)}</p>${state.mode === 'all' ? '<button class="btn btn-secondary" id="empty-import">+ Добавить объявление</button>' : ''}</div>`;
+        if (state.mode === 'all') $('empty-import')?.addEventListener('click', openImport);
+      }
       more.classList.toggle('hidden', !leads.has_more);
     } catch (e) {
       if (request !== refreshId) return;
@@ -181,11 +195,18 @@
       const deep = item.dossier || {};
       const jev = item.qualification?.value;
       const jevModel = item.qualification?.model;
+      const classification = item.commercial_classification?.values || {};
+      const priorities = item.priorities || {};
+      const check = item.validation || {};
+      const natureLabels = {CLIENT_PROJECT:'Заказ на проект',EMPLOYMENT_VACANCY:'Штатная вакансия',SERVICE_OFFER:'Предложение услуг',ADVERTISEMENT:'Реклама',OTHER:'Другое',UNKNOWN:'Не определено'};
+      const workLabels = {PROJECT_DEVELOPMENT:'Разработка проекта',CUSTOMIZATION:'Доработка',INTEGRATION:'Интеграция или обмен',CONFIGURATION:'Настройка',CONSULTATION:'Консультация',SUPPORT:'Сопровождение',OTHER:'Другое'};
+      const dimensionLabels = {TECHNICAL_FIT:'Техническое соответствие',COMMERCIAL_VALUE:'Коммерческая ценность',URGENCY:'Срочность',INFORMATION_RELIABILITY:'Надёжность сведений'};
       const percent = v => Number.isFinite(v) ? `${Math.round(v * 100)}%` : '—';
       const distribution = name => Object.entries(jev?.evidence?.[name]?.probabilities || {})
         .map(([label, value]) => `${label}: ${percent(value)}`).join(' · ');
       const commercial = item.commercial || {};
-      const rubric = {team_fit:'Соответствие команде',feasibility:'Выполнимость',profit:'Потенциальная прибыль',housing:'ЖКХ',freshness:'Свежесть',delegation:'Делегирование',clarity:'Ясность ТЗ',customer:'Надёжность заказчика',repeatability:'Повторные задачи',product:'Тиражирование'};
+      const rubric = {team_fit:'Соответствие команде',feasibility:'Выполнимость',profit:'Потенциальная прибыль',housing:'ЖКХ',freshness:'Свежесть',urgency:'Срочность по сроку',delegation:'Делегирование',clarity:'Ясность ТЗ',customer:'Надёжность заказчика',repeatability:'Повторные задачи',product:'Тиражирование'};
+      const intakeReasons = {'1c_ecosystem':'Признаки экосистемы 1С',related_scope:'Смежная задача',work_signal:'Есть признаки запрошенной работы',offer_or_rental_title:'Заголовок похож на предложение услуг, продажу или аренду',housing_signal:'Признаки ЖКХ / РКБ',specialized_source:'Профильный источник',no_work_or_ecosystem_signal:'Нет признаков работы или экосистемы 1С',search_terms_match:'Совпадение с поисковыми терминами',configured_exclusion_is_context_only:'Исключение учтено только как контекст'};
       const range = (values, unit) => values?.length === 2 ? values.map(v=>Number(v).toLocaleString('ru-RU')).join(' – ') +' '+unit : 'Неизвестно';
       const links = (item.publications || []).filter(p=>safeUrl(p.url));
       const hasAI = Boolean(item.ai_updated && ai.summary);
@@ -229,6 +250,7 @@
           <details id="lead-company" class="lead-disclosure"><summary>Реквизиты заказчика</summary><div id="org-panel"><p class="crm-muted">Загружаем профиль…</p></div></details>
         </section>
         <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" class="lead-pane" hidden>
+          ${item.intake?.decision ? `<details class="lead-disclosure"><summary>Первичный отбор · ${escapeHtml(({candidate:'Кандидат',scan_quota:'Сохранено сверх лимита очереди',no_signal:'Не поставлено в очередь'})[item.intake.decision])}</summary><ul>${(item.intake.reasons || []).map(reason=>`<li>${escapeHtml(intakeReasons[reason] || reason)}</li>`).join('')}</ul></details>` : ''}
           ${item.route ? `<div class="lead-verdict"><strong>${escapeHtml(item.route)}</strong> · ${escapeHtml(item.qualification?.reason)}<p>${escapeHtml(deep.summary)}</p></div>
           <dl class="lead-facts"><div><dt>Достоверность / покрытие</dt><dd>${commercial.confidence ?? '—'}/100 · ${commercial.coverage ?? '—'}%</dd></div><div><dt>Срочность</dt><dd>${commercial.urgency ?? '—'}/100</dd></div>
           <div><dt>Возраст</dt><dd>${commercial.age_hours ?? '—'} ч</dd></div><div><dt>Трудозатраты (оценка)</dt><dd>${deep.estimated_hours ? range([deep.estimated_hours.min,deep.estimated_hours.max],'ч') : 'Неизвестно'} · ${escapeHtml(deep.estimated_hours?.reason)}</dd></div>
@@ -242,8 +264,25 @@
           <div><dt>Распределение по конфигурациям</dt><dd>${escapeHtml(distribution('configuration') || '—')}</dd></div>
           <div><dt>Соответствие профилю (Score)</dt><dd>${percent(jev.preliminary_score / 100)} · уверенность ${percent(jev.confidence)}</dd></div>
           <div><dt>Распределение по уровням</dt><dd>${escapeHtml(distribution('fit') || '—')}</dd></div></dl></details>` : ''}
+          ${classification.nature ? `<details id="intelligence-details" class="lead-disclosure"><summary>Коммерческая классификация Jev</summary>
+          <p><strong>${escapeHtml(natureLabels[classification.nature] || classification.nature)}</strong> · релевантность ${classification.relevance ?? 'Неизвестно'}/100 · уверенность ${percent(classification.confidence)}</p>
+          <p>${Object.entries(classification.work_types || {}).filter(([,value])=>value>=.5).map(([key,value])=>`${escapeHtml(workLabels[key] || key)}: ${percent(value)}`).join(' · ') || 'Виды работ не определены'}</p>
+          ${(item.commercial_classification.evidence || []).length ? `<ul>${item.commercial_classification.evidence.map(quote=>`<li>«${escapeHtml(quote)}»</li>`).join('')}</ul>` : ''}
+          ${item.commercial_classification.explanation ? `<p class="crm-muted">${escapeHtml(item.commercial_classification.explanation)}</p>` : ''}</details>` : ''}
+          ${Object.keys(priorities.dimensions || {}).length ? `<details class="lead-disclosure"><summary>Коммерческий приоритет</summary>
+          <dl class="lead-facts">${Object.entries(priorities.dimensions).map(([key,value])=>`<div><dt>${escapeHtml(dimensionLabels[key] || key)}</dt><dd>${value.value ?? 'Неизвестно'} · вес ${value.weight}</dd></div>`).join('')}</dl>
+          <p>Итоговый приоритет: ${priorities.overall ?? 'Неизвестно'}/100</p></details>` : ''}
+          ${(check.issues || []).length || (check.warnings || []).length ? `<details class="lead-disclosure"><summary>Проверка выводов модели</summary>
+          ${(check.issues || []).map(issue=>`<p>${escapeHtml(issue)}</p>`).join('')}${(check.warnings || []).map(warning=>`<p class="crm-muted">${escapeHtml(warning)}</p>`).join('')}</details>` : ''}
           ${runtime.mvp && !item.demo ? `<label>Решение команды <select id="review-route" aria-label="Решение команды">${[['','По автоматической оценке'],['KEEP','Оставить'],['REVIEW','Нужна проверка'],['REJECT','Отклонить']].map(([key,label])=>`<option value="${key}" ${key===item.manual_route?'selected':''}>${label}</option>`).join('')}</select></label>` : ''}
-          ${findings('Направления',commercial.opportunities)}${findings('Факты (цитаты)',deep.facts)}${findings('Предположения',deep.assumptions)}${findings('Неизвестные сведения',deep.unknowns)}${findings('Навыки',deep.required_skills)}
+          ${deep.problem ? `<p><strong>Проблема заказчика:</strong> ${escapeHtml(deep.problem)}</p>` : ''}
+          ${deep.expected_result || deep.deliverable ? `<p><strong>Ожидаемый результат:</strong> ${escapeHtml(deep.expected_result || deep.deliverable)}</p>` : ''}
+          ${deep.fit_reason ? `<p><strong>Оценка соответствия:</strong> ${escapeHtml(deep.fit_reason)}</p>` : ''}
+          ${deep.budget ? `<p><strong>Бюджет по тексту:</strong> ${Number(deep.budget.amount).toLocaleString('ru-RU')} ${escapeHtml(deep.budget.currency || '')}${deep.budget.quote ? ` · «${escapeHtml(deep.budget.quote)}»` : ''}</p>` : ''}
+          ${deep.deadline ? `<p><strong>Срок по тексту:</strong> ${escapeHtml(deep.deadline.text || '')}${deep.deadline.quote ? ` · «${escapeHtml(deep.deadline.quote)}»` : ''}</p>` : ''}
+          ${deep.scope?.size && deep.scope.size !== 'unknown' ? `<p><strong>Объём:</strong> ${escapeHtml(({small:'небольшой',medium:'средний',large:'крупный'})[deep.scope.size] || deep.scope.size)}${deep.scope.reason ? ` · ${escapeHtml(deep.scope.reason)}` : ''}</p>` : ''}
+          ${Number.isFinite(deep.confidence) ? `<p><strong>Уверенность досье:</strong> ${Math.round(deep.confidence*100)}%</p>` : ''}
+          ${findings('API и протоколы',deep.api_protocols)}${findings('Ограничения системы',deep.constraints)}${findings('Внешние системы',deep.external_systems)}${findings('Направления',commercial.opportunities)}${findings('Факты (цитаты)',deep.facts)}${findings('Предположения',deep.assumptions)}${findings('Неизвестные сведения',deep.unknowns)}${findings('Навыки',deep.required_skills)}
           ${hasAI ? `<div class="lead-verdict"><strong>${escapeHtml(ai.fit || 'Оценка')}</strong><p>${escapeHtml(ai.summary)}</p>${ai.fit_reason ? `<p>${escapeHtml(ai.fit_reason)}</p>` : ''}</div>` : ''}
           ${findings('Что уточнить',deep.questions,ai.questions,item.questions)}
           ${findings('Риски',deep.risks,ai.risks,item.risks)}
@@ -503,7 +542,7 @@
       <button type="button" class="small-link" id="scan-preset-1c">Фильтры для 1С</button>
       <div class="input-row"><label class="fieldlabel" for="scan-required">Обязательные слова</label><input class="input-field" id="scan-required" name="required" maxlength="500" required placeholder="Например, дизайн сайта"></div>
       <div class="input-row"><label class="fieldlabel" for="scan-any">Любое из группы</label><input class="input-field" id="scan-any" name="any" maxlength="500" placeholder="Например, Figma, дизайн-система"></div>
-      <div class="input-row"><label class="fieldlabel" for="scan-exclude">Исключить</label><input class="input-field" id="scan-exclude" name="exclude" maxlength="500" placeholder="Например, стажировка"></div>
+      <div class="input-row"><label class="fieldlabel" for="scan-exclude">${runtime.mvp ? 'Дополнительный контекст (не исключает)' : 'Исключить'}</label><input class="input-field" id="scan-exclude" name="exclude" maxlength="500" placeholder="Например, стажировка"></div>
       ${isHH ? `
       <div class="input-row"><label class="fieldlabel" for="scan-project">Проектные слова</label><input class="input-field" id="scan-project" name="project" maxlength="500"></div>
       <div class="input-row"><label class="fieldlabel"><input type="checkbox" name="project_only"> Подработка и частичная занятость</label></div>
@@ -511,10 +550,10 @@
       <div class="input-row crm-fields"><div><label class="fieldlabel" for="scan-budget">Бюджет заказа от</label><input class="input-field" id="scan-budget" name="min_budget" type="number" min="0" max="999999999" placeholder="Любой"></div>
       <div><label class="fieldlabel" for="scan-max-budget">Бюджет заказа до</label><input class="input-field" id="scan-max-budget" name="max_budget" type="number" min="0" max="999999999" placeholder="Любой"></div>
       ${isBatch ? '<div><label class="fieldlabel" for="scan-currency">Валюта бюджета</label><select class="select-status" id="scan-currency" name="currency"><option value="RUB">RUB · ₽</option><option value="UAH">UAH · ₴</option><option value="USD">USD · $</option><option value="EUR">EUR · €</option><option value="PLN">PLN · zł</option></select></div>' : ''}
-      <p class="input-help wide">При заданных границах из заказов отбираются только те, у которых есть сумма${isBatch ? ' в выбранной валюте. Для вакансий бюджетный фильтр не применяется' : ' в рублях'}.</p></div>
+      <p class="input-help wide">${runtime.mvp ? 'Бюджет и объём не исключают публикации при широком отборе.' : `При заданных границах из заказов отбираются только те, у которых есть сумма${isBatch ? ' в выбранной валюте. Для вакансий бюджетный фильтр не применяется' : ' в рублях'}.`}</p></div>
       <div class="input-row"><label class="fieldlabel"><input type="checkbox" name="small_only"> Только задачи с признаками небольшого объёма</label></div>`}
       <div class="input-row"><label class="fieldlabel"><input type="checkbox" id="scan-auto-pipeline"> Поставить объявления в очередь обработки</label></div>
-      <div class="input-row"><label class="fieldlabel" for="scan-limit">Результатов ${isBatch ? 'на площадку' : 'не больше'}</label><select id="scan-limit" name="limit" class="select-status"><option value="5">5</option><option value="12">12</option><option value="20">20</option><option value="30">30</option></select></div>
+      <div class="input-row"><label class="fieldlabel" for="scan-limit">${runtime.mvp ? 'Кандидатов в очередь' : 'Результатов'} ${isBatch ? 'на площадку' : 'не больше'}</label><select id="scan-limit" name="limit" class="select-status"><option value="5">5</option><option value="12">12</option><option value="20">20</option><option value="30">30</option></select></div>
       <button type="submit" class="btn btn-primary" style="width:100%">Начать поиск</button><p class="input-help hidden" id="scan-progress" role="status"></p>
       ${isBatch ? '<button type="button" class="btn btn-secondary hidden" id="scan-retry">Повторить для недоступных</button>' : ''}</form>
       ${isBatch ? `<div class="drawer-actions"><button type="button" class="btn btn-secondary" id="scan-open">Настроить поиск в HH</button></div>
@@ -564,7 +603,7 @@
       }).catch(error=>{options.textContent=error.message});
     }
     const count = item => item.scanned
-      ? `Найдено ${item.scanned} · новых ${item.added} · обновлено ${item.updated} · без изменений ${item.existing}`
+      ? `Найдено ${item.scanned} · новых ${item.added} · обновлено ${item.updated} · без изменений ${item.existing}${item.queued == null ? '' : ` · в очередь ${item.queued} · сверх лимита ${item.deferred} · без сигнала ${item.no_signal}`}`
       : 'По этим фильтрам ничего не найдено.';
     const summary = () => [...outcomes.values()].map(item=>{
       const name=sources[item.source] || item.source;
@@ -648,13 +687,14 @@
   sourceFilter.addEventListener('change',e=>{state.source=e.target.value;refresh()});
   $('project-filter').addEventListener('change',e=>{state.project=e.target.value;refresh()});
   $('sort').addEventListener('change',e=>{state.sort=e.target.value;refresh()});
-  document.querySelectorAll('.nav-button').forEach(button=>button.addEventListener('click',()=>{
+  function selectTab(tab) {
     document.querySelectorAll('.nav-button').forEach(b=>{
-      b.classList.toggle('active', b===button);
-      b.setAttribute('aria-pressed', String(b===button));
+      const active = b.dataset.tab === tab;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
     });
-    state.tab=button.dataset.tab;
-    const chatOpen = state.tab === 'chat';
+    state.tab = tab;
+    const chatOpen = tab === 'chat';
     $('work-mode').classList.toggle('hidden', chatOpen);
     $('leads-view').classList.toggle('hidden', chatOpen);
     $('chat-view').classList.toggle('hidden', !chatOpen);
@@ -664,7 +704,8 @@
     } else {
       refresh();
     }
-  }));
+  }
+  document.querySelectorAll('.nav-button').forEach(button=>button.addEventListener('click',()=>selectTab(button.dataset.tab)));
   const chatForm = $('chat-form');
   const chatMessage = $('chat-message');
   const chatSend = chatForm.querySelector('.chat-send');
@@ -771,7 +812,7 @@
       ${task ? `<span class="chip task-chip">${escapeHtml(task)}</span>` : ''}
       <dl class="chat-card-fields">
         <div><dt>Бюджет</dt><dd class="chat-budget">${escapeHtml(budget || 'Не указан')}</dd></div>
-        <div><dt>Оценка Radar</dt><dd class="chat-score">${scoreMarkup(item.score)}</dd></div>
+        <div><dt>Оценка Radar</dt><dd class="chat-score">${scoreMarkup(item.commercial?.attractiveness ?? item.score)}</dd></div>
       </dl>
       ${summary ? `<div class="chat-summary"><span class="fieldlabel">${item.reason ? 'Почему подходит' : 'Кратко о задаче'}</span><p>${escapeHtml(summary)}</p></div>` : ''}
       <footer>${href ? `<a class="chat-card-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Открыть объявление <span aria-hidden="true">↗</span></a>` : '<span class="muted-text">Ссылка не указана</span>'}</footer>`;
@@ -857,8 +898,6 @@
   $('load-more').addEventListener('click',()=>refresh(true));
   $('close-dialog').addEventListener('click',hideDialog);document.querySelector('.overlay-backdrop').addEventListener('click',hideDialog);
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('overlay').classList.contains('hidden'))hideDialog()});
-  $('demo-seed').addEventListener('click',async()=>{try{await postJson('/api/demo/seed');await refresh();toast('Демо-объявления добавлены')}catch(e){toast(e.message,true)}});
-  $('demo-clear').addEventListener('click',async()=>{if(!confirm('Удалить вымышленные демо-объявления? Реальные и вручную добавленные записи сохранятся.'))return;try{const x=await postJson('/api/demo/clear');await refresh();toast(`Удалено ${x.removed} демо-записей`)}catch(e){toast(e.message,true)}});
   $('export-button').addEventListener('click',()=>{$('export-menu').classList.toggle('hidden')});
   document.addEventListener('click',e=>{if(!e.target.closest('.drop-wrap'))$('export-menu').classList.add('hidden')});
   function showAIStatus(s) {
@@ -866,6 +905,70 @@
     label.textContent=s.enabled ? `Ключ ${s.provider} указан` : 'Локальный анализ';
     if(s.enabled) label.title=`Анализ · ${s.model}\nКонсультация · ${s.consult_model}`;
   }
+  let schedulerRunning = false;
+  const fmtMoment = value => {
+    if (!value) return '';
+    const date = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(value) ? value : value.replace(' ', 'T') + 'Z');
+    return Number.isNaN(date.getTime()) ? '' : date.toLocaleString('ru-RU', {day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit'});
+  };
+  function schedulerStats(summary) {
+    if (!summary) return '';
+    const parts = [
+      `новых ${summary.added ?? 0}`,
+      `Jev ${summary.jev_calls ?? 0}`,
+      `DeepSeek ${summary.deep_calls ?? 0}`,
+      `досье ${summary.dossiers ?? 0}`,
+      `ошибок ${summary.errors_count ?? 0}`,
+      `токенов ${summary.tokens ?? 0}`
+    ];
+    // Cost is shown only when the provider reported a reliable value.
+    if (summary.cost != null) parts.push(`${summary.cost} ₽`);
+    if (summary.stop) parts.push(`остановка: ${summary.stop}`);
+    return `Последний прогон · ${parts.join(' · ')}`;
+  }
+  async function refreshScheduler() {
+    try {
+      const s = await getJson('/api/v1/scheduler');
+      runtime.scheduler = s;
+      const enabled = s.enabled === true;
+      const dot = $('scheduler-dot');
+      dot.dataset.state = s.running ? 'running' : enabled ? (s.in_window ? 'on' : 'night') : 'off';
+      $('scheduler-state').textContent = s.running ? 'Автообновление: выполняется…'
+        : enabled ? (s.in_window ? 'Автообновление включено' : 'Автообновление: ночной режим')
+        : 'Автообновление выключено';
+      $('scheduler-window').textContent = enabled
+        ? `Окно ${s.window} · ${s.timezone}`
+        : `Задайте источники в RADAR_POLL_SOURCES · ${s.timezone}`;
+      $('scheduler-last').textContent = s.last_run
+        ? `Последний: ${fmtMoment(s.last_run.finished_at || s.last_run.started_at) || '—'} · ${s.last_run.status}`
+        : 'Запусков ещё не было';
+      $('scheduler-next').textContent = s.next_run_local ? `Следующий: ${s.next_run_local}` : '';
+      $('scheduler-stats').textContent = schedulerStats(s.last_run?.summary);
+      $('scheduler-run').disabled = s.running === true;
+      $('scheduler-run').textContent = s.running ? 'Выполняется…' : 'Обновить сейчас';
+      if (schedulerRunning && !s.running) {
+        toast('Автообновление завершено');
+        await refresh();
+      }
+      schedulerRunning = s.running === true;
+    } catch (error) {
+      $('scheduler-state').textContent = 'Состояние автообновления недоступно';
+      $('scheduler-dot').dataset.state = 'off';
+    }
+  }
+  $('scheduler-run').addEventListener('click', async () => {
+    const button = $('scheduler-run');
+    button.disabled = true;
+    try {
+      const result = await postJson('/api/v1/scheduler/run');
+      toast(result.created ? 'Обновление запущено' : 'Обновление уже выполняется');
+      schedulerRunning = true;
+      await refreshScheduler();
+    } catch (error) {
+      toast(error.message, true);
+      button.disabled = false;
+    }
+  });
   getJson('/api/v1/runtime').then(data=>{
     runtime=data;
     document.body.classList.toggle('preview-read-only', data.read_only === true);
@@ -873,6 +976,7 @@
     if(runtime.read_only) $('ai-state').textContent='Тестовый режим · только просмотр';
     else getJson('/api/ai/status').then(showAIStatus).catch(()=>{$('ai-state').textContent='Режим анализа не определён';});
     if(runtime.mvp) refresh();
+    if(!runtime.read_only) refreshScheduler();
   }).catch(()=>{});
   refresh();
   const initialLead = new URLSearchParams(location.search).get('lead');
@@ -886,6 +990,7 @@
         $('queue-count').textContent = `Очередь: ${stats.queued_jobs ?? 0}`;
         if ((stats.classified !== classifiedCount || stats.revision !== pipelineRevision) && state.items.length <= pageSize) await refresh();
       }
+      refreshScheduler();
     } catch { /* The next refresh will retry when the server is available. */ }
   }, 6000);
 })();

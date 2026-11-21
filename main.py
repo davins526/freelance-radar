@@ -25,12 +25,14 @@ from radar.storage import Store, WORK_MODES
 from radar.crm import STATUSES as CRM_STATUSES, version_key
 from radar.pipeline import process_batch, process_one
 from radar.settings import flag, cloud_allowed, number
+from radar.intake import describe as describe_intake
 from radar import background, consultant
 from radar.transport import ProviderError
 
 ROOT = Path(__file__).resolve().parent
 STATUSES = set(CRM_STATUSES)
 APP_NAME = 'Radar Project'
+VERSION = '0.5.1'
 
 
 def load_env(path: Path):
@@ -49,17 +51,48 @@ def load_env(path: Path):
         os.environ.setdefault(key, value)
 
 
-def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=None):
+def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=None, quota=None):
     if result is None:
         result = {'scanned': 0, 'added': 0, 'updated': 0, 'existing': 0}
     qualify = flag('RADAR_MVP_ENABLED')
     classify = not qualify and bool(cloud_configuration()[1])
-    for lead in leads:
-        _, outcome = store.upsert(lead, classify=classify, auto_pipeline=auto_pipeline or qualify)
+    def save(lead, enqueue, queued=None):
+        arguments = {'classify': classify, 'auto_pipeline': enqueue}
+        if queued is not None:
+            arguments['queued'] = queued
+        _, outcome = store.upsert(lead, **arguments)
         result['scanned'] += 1
         result[outcome] += 1
         if on_progress:
             on_progress(result)
+    pending = []
+    try:
+        for lead in leads:
+            if qualify and quota is not None and 'intake' in lead:
+                pending.append(lead)
+            else:
+                save(lead, auto_pipeline or qualify)
+    finally:
+        if pending:
+            # The adapter window is bounded. Preserve a partially received window on source failure.
+            queued = []
+            result.update(queued=0, deferred=0, no_signal=0)
+            seen = set()
+            slots = 0
+            for lead in sorted(pending, key=lambda row: -row['intake']['priority']):
+                identity = (lead['source'], lead['external_id'])
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                hint = lead['intake']
+                permitted = hint['priority'] > 0 and slots < quota
+                slots += int(permitted)
+                reason = 'candidate' if permitted else 'scan_quota' if hint['priority'] else 'no_signal'
+                lead = {**lead, 'intake': {**hint, 'decision': reason}}
+                if not permitted:
+                    result['deferred' if hint['priority'] else 'no_signal'] += 1
+                save(lead, permitted, queued)
+            result['queued'] = len(queued)
     return result
 
 
@@ -73,7 +106,8 @@ def search_sources(store, data, client_factory=None, *, on_progress=None):
     results = {}
     partial = {source:{'scanned':0, 'added':0, 'updated':0, 'existing':0} for source in selected}
     def consume(source, leads):
-        return save_scan(store, leads, data.get('auto_pipeline') is True, result=partial[source], on_progress=on_progress)
+        return save_scan(store, leads, data.get('auto_pipeline') is True, result=partial[source], on_progress=on_progress,
+                         quota=inputs.limit)
     for source, counts, error, delay in sources.collect_selected(selected, inputs, client_factory, consume):
         status = {'source': source}
         if error:
@@ -90,7 +124,7 @@ def search_sources(store, data, client_factory=None, *, on_progress=None):
 
 def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=None):
     class Handler(BaseHTTPRequestHandler):
-        server_version = 'RadarProject/0.4'
+        server_version = f'RadarProject/{VERSION}'
 
         def log_message(self, fmt, *args):
             if os.getenv('RADAR_VERBOSE') == '1':
@@ -137,9 +171,15 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             if path == '/static/fonts/Bounded-Black.ttf':
                 return self.static('static/fonts/Bounded-Black.ttf', 'font/ttf')
             if path == '/api/health':
-                return self.respond({'ok': True, 'version': '0.4.0'})
+                return self.respond({'ok': True, 'version': VERSION})
             if path == '/api/v1/runtime':
                 return self.respond({'mvp':flag('RADAR_MVP_ENABLED'), 'async_search':runtime is not None and flag('RADAR_MVP_ENABLED')})
+            if path == '/api/v1/scheduler':
+                if runtime is None:
+                    from radar.schedule import ScheduleConfig
+                    return self.respond({**ScheduleConfig.load().describe(), 'running': False,
+                                         'last_run': None, 'next_run': None})
+                return self.respond(runtime.schedule.status())
             if path == '/api/v1/outcomes':
                 return self.respond(store.outcome_summary())
             if runtime and (m := re.fullmatch(r'/api/v1/search-runs/([a-f0-9]{32})', path)):
@@ -163,9 +203,9 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                                      'model': configured_model(provider=provider),
                                      'consult_model': configured_model('consult', provider=provider)})
             if path == '/api/v1/docs':
-                return self.respond({'name':APP_NAME,'version':'0.4.0',
+                return self.respond({'name':APP_NAME,'version':VERSION,
                   'routes':{'GET':['/api/v1/sources','/api/v1/leads','/api/v1/leads/{id}','/api/v1/leads/{id}/history',
-                                    '/api/v1/organizations/{id}','/api/v1/jobs','/api/v1/jobs/{id}'],
+                                    '/api/v1/leads/{id}/intelligence','/api/v1/organizations/{id}','/api/v1/jobs','/api/v1/jobs/{id}'],
                             'POST':['/api/v1/import/search','/api/v1/import/hh','/api/v1/import/fl','/api/v1/leads/{id}/pipeline',
                                     '/api/v1/leads/{id}/consult',
                                     '/api/v1/leads/{id}/interactions','/api/v1/jobs/run','/api/v1/jobs/{id}/retry'],
@@ -185,6 +225,10 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             if m := re.fullmatch(r'/api/v1/leads/(\d+)/versions',path):
                 lead_id = int(m.group(1))
                 return self.respond(store.versions(lead_id)) if store.get(lead_id) else self.respond({'error':'Лид не найден'},404)
+            if m := re.fullmatch(r'/api/v1/leads/(\d+)/intelligence',path):
+                lead_id = int(m.group(1))
+                return (self.respond({'items':store.intelligence_runs(lead_id)}) if store.get(lead_id)
+                        else self.respond({'error':'Лид не найден'},404))
             if m := re.fullmatch(r'/api/v1/leads/(\d+)',path):
                 lead=store.get(int(m.group(1)))
                 return self.respond({**lead, **store.provenance(lead['id'])} if lead else {'error':'Лид не найден'},200 if lead else 404)
@@ -211,7 +255,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     only_fav=q.get('fav', ['0'])[0] == '1', source=q.get('source', ['all'])[0],
                     project_only=project == '1', small_only=project == 'small', format_filter=project, task_type=task_type,
                     route=q.get('route', ['feed'])[0],
-                    include_duplicates=q.get('route', ['feed'])[0] == 'REJECT' or q.get('duplicates') == ['1'] or not flag('RADAR_MVP_ENABLED'))
+                    include_duplicates=q.get('route', ['feed'])[0] in ('REJECT', 'intake') or q.get('duplicates') == ['1'] or not flag('RADAR_MVP_ENABLED'))
                 rows = store.list(**filters, work_mode=mode, limit=limit + 1, offset=offset)
                 response = {'items': rows[:limit], 'has_more': len(rows) > limit}
                 if q.get('counts') == ['1']:
@@ -379,6 +423,10 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     limit=int(data.get('limit',9))
                     if not 1<=limit<=30:raise ValueError('limit должен быть от 1 до 30')
                     return self.respond({'items':process_batch(store,limit=limit)})
+                if path == '/api/v1/scheduler/run':
+                    if runtime is None:
+                        raise ValueError('Планировщик недоступен в режиме только для просмотра')
+                    return self.respond(runtime.schedule.start('manual'), 202)
                 if path == '/api/v1/search-runs' and runtime:
                     ids = data.get('sources')
                     if not isinstance(ids,list) or not 1 <= len(ids) <= len(sources.LABELS) or any(not isinstance(s,str) or s not in sources.LABELS for s in ids):
@@ -406,8 +454,12 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     interaction=store.add_interaction(int(m.group(1)),data.get('kind','note'),data.get('note',''))
                     return self.respond({'id':interaction} if interaction else {'error':'Лид не найден'},201 if interaction else 404)
                 if path == '/api/demo/seed':
+                    if flag('RADAR_MVP_ENABLED'):
+                        return self.respond({'error': 'Демо-данные отключены в рабочем режиме'}, 404)
                     return self.respond({'added': seed(store)})
                 if path == '/api/demo/clear':
+                    if flag('RADAR_MVP_ENABLED'):
+                        return self.respond({'error': 'Демо-данные отключены в рабочем режиме'}, 404)
                     return self.respond({'removed': store.delete_demo()})
                 if path == '/api/leads/import':
                     title = str(data.get('title') or '').strip()[:300]
@@ -436,7 +488,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     if lead is None:
                         return self.respond({'error': 'Запись не найдена'}, 404)
                     if sources.telegram_lead(lead) or flag('RADAR_MVP_ENABLED') and not cloud_allowed(lead):
-                        return self.respond({'error': 'Для объявлений из Telegram доступен локальный анализ.'}, 400)
+                        return self.respond({'error': 'Для этого источника доступен только локальный анализ.'}, 400)
                     if flag('RADAR_MVP_ENABLED'):
                         return self.respond({'job':store.queue_deep(lead_id)},202)
                     ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment()
@@ -467,8 +519,9 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 if path == '/api/v1/import/search':
                     return self.respond(search_sources(store, data, client_factory))
                 if path == '/api/v1/import/fl':
-                    leads = sources.collect('fl', sources.search_inputs(data))
-                    return self.respond(save_scan(store, leads, data.get('auto_pipeline') is True))
+                    options = sources.search_inputs(data)
+                    leads = sources.collect('fl', options)
+                    return self.respond(save_scan(store, leads, data.get('auto_pipeline') is True, quota=options.limit))
                 if path in ('/api/scan','/api/v1/import/hh'):
                     if 'query' in data:
                         query = str(data['query']).strip()
@@ -482,7 +535,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                         terms = [build_query(
                             required=str(filters.get('required', '1С')),
                             any_words=str(filters.get('any', '')),
-                            excludes=str(filters.get('exclude', '')),
+                            excludes='' if flag('RADAR_MVP_ENABLED') else str(filters.get('exclude', '')),
                             project_words=str(filters.get('project', '')),
                             require_project=filters.get('require_project') is True)]
                     else:
@@ -497,7 +550,10 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                         raise ValueError('limit должен быть от 1 до 30')
                     leads = sources.iter_hh(terms, limit, project_only=data.get('project_only') is True,
                                                client_factory=client_factory)
-                    result = save_scan(store, leads, data.get('auto_pipeline') is True)
+                    if flag('RADAR_MVP_ENABLED'):
+                        options = sources.search_inputs({'limit': limit, 'filters': data.get('filters', {})})
+                        leads = ({**lead, 'intake': describe_intake(lead, options)} for lead in leads)
+                    result = save_scan(store, leads, data.get('auto_pipeline') is True, quota=limit)
                     return self.respond({**result, 'query_used': terms,
                         'message': 'Поиск HH завершён. Проверьте формат сотрудничества вручную.'})
                 if m := re.fullmatch(r'/api/leads/(\d+)/(status|favorite)', path):
@@ -558,14 +614,25 @@ def main():
             if args.scan_once:
                 query = os.getenv('RADAR_SEARCH_QUERY', '1С AND (ЖКХ OR РКБ OR БП)')
                 limit = min(30, max(1, int(os.getenv('RADAR_SEARCH_LIMIT', '10'))))
-                print('HH:', save_scan(store, sources.iter_hh([query], limit), auto_pipeline=True))
+                leads = sources.iter_hh([query], limit)
+                if flag('RADAR_MVP_ENABLED'):
+                    options = sources.search_inputs({'limit': limit})
+                    leads = ({**lead, 'intake': describe_intake(lead, options)} for lead in leads)
+                print('HH:', save_scan(store, leads, auto_pipeline=True, quota=limit))
             if args.scan_fl_once:
                 match = text_matcher(os.getenv('RADAR_FL_REQUIRED', DEFAULT_FL_FILTERS['required']),
                                      os.getenv('RADAR_FL_ANY', ''), os.getenv('RADAR_FL_EXCLUDE', DEFAULT_FL_FILTERS['exclude']))
                 min_budget = int(os.getenv('RADAR_FL_MIN_BUDGET') or 0)
                 if not 0 <= min_budget <= 999_999_999:
                     raise ValueError('RADAR_FL_MIN_BUDGET должен быть от 0 до 999 999 999 ₽')
-                print('FL.ru:', save_scan(store, fl.collect(match, min_budget=min_budget), auto_pipeline=True))
+                if flag('RADAR_MVP_ENABLED'):
+                    options = sources.search_inputs({'filters': {'required': os.getenv('RADAR_FL_REQUIRED', DEFAULT_FL_FILTERS['required']),
+                                                                   'any': os.getenv('RADAR_FL_ANY', ''),
+                                                                   'exclude': os.getenv('RADAR_FL_EXCLUDE', DEFAULT_FL_FILTERS['exclude']),
+                                                                   'min_budget': min_budget}})
+                    print('FL.ru:', save_scan(store, sources.collect('fl', options), auto_pipeline=True, quota=options.limit))
+                else:
+                    print('FL.ru:', save_scan(store, fl.collect(match, min_budget=min_budget), auto_pipeline=True))
             if args.scan_sources_once:
                 selected = ([item['id'] for item in sources.source_status() if item['default_selected']]
                             if args.scan_sources_once == 'default' else [item.strip() for item in args.scan_sources_once.split(',')])

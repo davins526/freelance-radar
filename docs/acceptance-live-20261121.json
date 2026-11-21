@@ -1,0 +1,756 @@
+{
+  "generated_at": "2026-11-21T12:38:44+00:00",
+  "revision": "0e712f0",
+  "database": "acceptance-20261121.sqlite3",
+  "config": {
+    "provider": "PlusVibe",
+    "jev_model": "typesafe/jev-1.14",
+    "deep_model": "deepseek-v4.1-flash-1017",
+    "cloud_sources": [
+      "openradar",
+      "freelancehunt"
+    ],
+    "daily_cap": 75,
+    "jev_cap": 50,
+    "deep_cap": 25
+  },
+  "sources": {
+    "freelancehunt": {
+      "candidate": 12,
+      "no_signal": 38
+    },
+    "openradar": {
+      "candidate": 30,
+      "scan_quota": 21
+    }
+  },
+  "pipeline": {
+    "stored": 101,
+    "processed_by_jev": 52,
+    "routes": {
+      "REJECT": 22,
+      "REVIEW": 23,
+      "KEEP": 7
+    },
+    "routes_by_source": {
+      "freelancehunt:REJECT": 22,
+      "openradar:REVIEW": 23,
+      "openradar:KEEP": 7
+    }
+  },
+  "dossiers": {
+    "count": 24,
+    "categories": {
+      "development": 15,
+      "consultation": 2,
+      "other": 4,
+      "unclear": 3
+    },
+    "work_kinds": {
+      "development": 3,
+      "integration": 9,
+      "consultation": 2,
+      "other": 3,
+      "unknown": 2,
+      "customization": 2,
+      "support": 1,
+      "setup": 2
+    },
+    "recommendations": {
+      "review": 19,
+      "respond": 2,
+      "decline": 3
+    },
+    "facts_total": 97,
+    "dossiers_without_facts": 3
+  },
+  "models": {
+    "qualify": {
+      "real_calls": 49,
+      "cached_results": 49,
+      "prompt_tokens": 85439,
+      "completion_tokens": 16725,
+      "total_tokens": 102164,
+      "avg_ms": 1092,
+      "reported_cost": null
+    },
+    "deep": {
+      "real_calls": 24,
+      "cached_results": 24,
+      "prompt_tokens": 14390,
+      "completion_tokens": 21268,
+      "total_tokens": 35658,
+      "avg_ms": 5724,
+      "reported_cost": null
+    },
+    "total_tokens": 137822
+  },
+  "rejected": [
+    {
+      "id": 1,
+      "source": "freelancehunt",
+      "title": "Доработка сайта на опенкарт",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 1.0
+    },
+    {
+      "id": 2,
+      "source": "freelancehunt",
+      "title": "Интеграция api в опенкарт",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.04,
+      "fit": 4.0
+    },
+    {
+      "id": 3,
+      "source": "freelancehunt",
+      "title": "Упаковка міні-курсу італійської мови для початківців (A0- А1)",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.0
+    },
+    {
+      "id": 4,
+      "source": "freelancehunt",
+      "title": "Ищем конструктора-технолога для разработки технической документации на модель спортивной одежды",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.01,
+      "fit": 0.0
+    },
+    {
+      "id": 5,
+      "source": "freelancehunt",
+      "title": "2D artist для метроидвании",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.0
+    },
+    {
+      "id": 6,
+      "source": "freelancehunt",
+      "title": "Доопрацювання сторінок каталогу та категорій WooCommerce (WordPress, UX/UI, калькулятор)",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.01,
+      "fit": 0.5
+    },
+    {
+      "id": 7,
+      "source": "freelancehunt",
+      "title": "Аудит, настройка и оптимизация email-маркетинга для B2C-проектов (Brevo)",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.5
+    },
+    {
+      "id": 11,
+      "source": "freelancehunt",
+      "title": "3D-художник: 24 фигуры по картинкам (AI-генерация + доработка в Blender)",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.01,
+      "fit": 0.0
+    },
+    {
+      "id": 12,
+      "source": "freelancehunt",
+      "title": "Название проекта: Сайт для музыкальной школы в Германии (Дюссельдорф), 5–7 страниц",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.01,
+      "fit": 0.5
+    },
+    {
+      "id": 13,
+      "source": "freelancehunt",
+      "title": "Створення AI-анімаційного вертикального відео (мультфільм) для реклами мобільного додатку (США, англ",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.0
+    },
+    {
+      "id": 14,
+      "source": "freelancehunt",
+      "title": "Створити адреси точок магазинів на FB",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.03,
+      "fit": 0.5
+    },
+    {
+      "id": 15,
+      "source": "freelancehunt",
+      "title": "Конструктор-технолог мягкой мебели — фанерные каркасы под ЧПУ",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.0
+    },
+    {
+      "id": 16,
+      "source": "freelancehunt",
+      "title": "Тестування Android-гри «Точки» протягом 14 днів (закрите тестування Google Play)",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.01,
+      "fit": 0.0
+    },
+    {
+      "id": 17,
+      "source": "freelancehunt",
+      "title": "Розробка 3D-моделі та повного комплекту креслень гідравлічного преса для виробництва гумової плитки",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.0
+    },
+    {
+      "id": 18,
+      "source": "freelancehunt",
+      "title": "3D-модель RC-реактивного самолёта под 3D-печать (SolidWorks/Fusion, STEP + STL)",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.01,
+      "fit": 0.0
+    },
+    {
+      "id": 19,
+      "source": "freelancehunt",
+      "title": "Шукаємо спеціаліста з Google Ads (Performance Max / PMax)",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.0
+    },
+    {
+      "id": 20,
+      "source": "freelancehunt",
+      "title": "Cтворення Shopify-магазин",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.5
+    },
+    {
+      "id": 22,
+      "source": "freelancehunt",
+      "title": "PPC / Performance Marketing — лідогенерація для юридичних послуг (Google Ads, Meta, Bing)",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.03,
+      "fit": 0.5
+    },
+    {
+      "id": 24,
+      "source": "freelancehunt",
+      "title": "Наповнення сайту товаром WooCommerce 5 товарів.",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.03,
+      "fit": 0.5
+    },
+    {
+      "id": 25,
+      "source": "freelancehunt",
+      "title": "Ретуш фото: Розширити білий фон",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.0
+    },
+    {
+      "id": 28,
+      "source": "freelancehunt",
+      "title": "Залучити 10 магазинів на маркетплейс fievo — 1000 грн за кожен",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.0
+    },
+    {
+      "id": 30,
+      "source": "freelancehunt",
+      "title": "Розробка Брендбуку",
+      "reason": "Задача не связана с платформой 1С или интеграцией с ней",
+      "one_c": 0.02,
+      "fit": 0.5
+    }
+  ],
+  "feed": {
+    "total": 79,
+    "dev": 13,
+    "cons": 1,
+    "order": [
+      {
+        "id": 59,
+        "route": "KEEP",
+        "rank": 67,
+        "type": "consultation"
+      },
+      {
+        "id": 57,
+        "route": "KEEP",
+        "rank": 64,
+        "type": "development"
+      },
+      {
+        "id": 46,
+        "route": "KEEP",
+        "rank": 63,
+        "type": "development"
+      },
+      {
+        "id": 21,
+        "route": "KEEP",
+        "rank": 63,
+        "type": "development"
+      },
+      {
+        "id": 62,
+        "route": "KEEP",
+        "rank": 62,
+        "type": "development"
+      },
+      {
+        "id": 40,
+        "route": "KEEP",
+        "rank": 61,
+        "type": "development"
+      },
+      {
+        "id": 35,
+        "route": "REVIEW",
+        "rank": 60,
+        "type": "development"
+      },
+      {
+        "id": 29,
+        "route": "REVIEW",
+        "rank": 60,
+        "type": "unclear"
+      },
+      {
+        "id": 8,
+        "route": "REVIEW",
+        "rank": 59,
+        "type": "unclear"
+      },
+      {
+        "id": 31,
+        "route": "REVIEW",
+        "rank": 55,
+        "type": "development"
+      },
+      {
+        "id": 50,
+        "route": "KEEP",
+        "rank": 54,
+        "type": "development"
+      },
+      {
+        "id": 10,
+        "route": "REVIEW",
+        "rank": 53,
+        "type": "development"
+      },
+      {
+        "id": 42,
+        "route": "REVIEW",
+        "rank": 51,
+        "type": "development"
+      },
+      {
+        "id": 9,
+        "route": "REVIEW",
+        "rank": 44,
+        "type": "unclear"
+      },
+      {
+        "id": 39,
+        "route": "REVIEW",
+        "rank": 37,
+        "type": "development"
+      },
+      {
+        "id": 27,
+        "route": "REVIEW",
+        "rank": 33,
+        "type": "development"
+      },
+      {
+        "id": 48,
+        "route": "REVIEW",
+        "rank": 22,
+        "type": "other"
+      },
+      {
+        "id": 23,
+        "route": "REVIEW",
+        "rank": 20,
+        "type": "other"
+      },
+      {
+        "id": 32,
+        "route": "REVIEW",
+        "rank": 14,
+        "type": "development"
+      },
+      {
+        "id": 101,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 100,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 99,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 98,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 97,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 96,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 95,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 94,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 93,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 92,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 91,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 90,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 89,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 88,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 87,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 86,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 85,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 84,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 83,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 82,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 81,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 80,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 79,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 78,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 77,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 76,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 75,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 74,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 73,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 72,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 71,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 70,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 69,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 68,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 67,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 66,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 65,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 64,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 63,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 61,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 60,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 58,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 56,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 55,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 54,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 53,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 52,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 51,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 49,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 47,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 45,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 44,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 43,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 41,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 38,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 37,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 36,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 34,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 33,
+        "route": "",
+        "rank": null,
+        "type": ""
+      },
+      {
+        "id": 26,
+        "route": "REVIEW",
+        "rank": null,
+        "type": ""
+      }
+    ]
+  },
+  "jobs": {
+    "cancelled": 17,
+    "completed": 76,
+    "queued": 8
+  },
+  "integrity": {
+    "quick_check": "ok",
+    "foreign_key_rows": 0
+  }
+}

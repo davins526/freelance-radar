@@ -60,7 +60,11 @@ def setup(con):
             ('task_type', "TEXT NOT NULL DEFAULT ''"), ('verified_configs', 'TEXT'),
             ('deadline', "TEXT NOT NULL DEFAULT ''"), ('qualification', "TEXT NOT NULL DEFAULT '{}'"),
             ('route', "TEXT NOT NULL DEFAULT ''"), ('dossier', "TEXT NOT NULL DEFAULT '{}'"),
-            ('commercial_rank', 'INTEGER'), ('manual_route', "TEXT NOT NULL DEFAULT ''")):
+            ('commercial_rank', 'INTEGER'), ('manual_route', "TEXT NOT NULL DEFAULT ''"),
+            ('intake', "TEXT NOT NULL DEFAULT '{}'"),
+            ('commercial_classification', "TEXT NOT NULL DEFAULT '{}'"),
+            ('priorities', "TEXT NOT NULL DEFAULT '{}'"),
+            ('validation', "TEXT NOT NULL DEFAULT '{}'")):
         if field not in columns:
             con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
     con.execute('''CREATE TABLE IF NOT EXISTS lead_events (
@@ -93,6 +97,14 @@ def setup(con):
     con.execute('''CREATE TABLE IF NOT EXISTS model_calls (
         id INTEGER PRIMARY KEY, stage TEXT NOT NULL, called_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )''')
+    call_columns = {r[1] for r in con.execute('PRAGMA table_info(model_calls)')}
+    for field, definition in (
+            ('lead_id', 'INTEGER'), ('model', "TEXT NOT NULL DEFAULT ''"),
+            ('status', "TEXT NOT NULL DEFAULT 'reserved'"), ('error', "TEXT NOT NULL DEFAULT ''"),
+            ('prompt_tokens', 'INTEGER'), ('completion_tokens', 'INTEGER'), ('total_tokens', 'INTEGER'),
+            ('cost', 'REAL'), ('duration_ms', 'INTEGER'), ('finished_at', 'TEXT')):
+        if field not in call_columns:
+            con.execute(f'ALTER TABLE model_calls ADD COLUMN {field} {definition}')
     con.execute('CREATE INDEX IF NOT EXISTS idx_model_calls_at ON model_calls(called_at)')
     con.execute('''CREATE TABLE IF NOT EXISTS model_cooldowns (
         stage TEXT PRIMARY KEY, until TEXT NOT NULL
@@ -112,6 +124,17 @@ def setup(con):
         version_key TEXT NOT NULL, model TEXT NOT NULL, result TEXT NOT NULL,
         recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )''')
+    # Audit trail of every model answer: model, prompt version, source hash, raw and structured
+    # output, tokens, provider cost and latency. Rows survive lead deletion for diagnostics.
+    con.execute('''CREATE TABLE IF NOT EXISTS intelligence_runs (
+        id INTEGER PRIMARY KEY, lead_id INTEGER, stage TEXT NOT NULL, model TEXT NOT NULL,
+        prompt_version TEXT NOT NULL, source_hash TEXT NOT NULL,
+        raw TEXT NOT NULL DEFAULT '', structured TEXT NOT NULL DEFAULT '{}',
+        prompt_tokens INTEGER, completion_tokens INTEGER, cost REAL, duration_ms INTEGER,
+        status TEXT NOT NULL DEFAULT 'ok', error TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )''')
+    con.execute('CREATE INDEX IF NOT EXISTS idx_intelligence_runs ON intelligence_runs(lead_id,id DESC)')
     # Recover rows created by previous versions. Uses provisional distinct identities when no employer ID.
     for row in con.execute("SELECT id,source,external_id,employer,employer_id,content_hash FROM leads WHERE organization_id IS NULL OR content_hash='' ").fetchall():
         lead = dict(row)

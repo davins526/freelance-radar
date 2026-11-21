@@ -31,6 +31,10 @@ class ProviderError(Exception):
         self.transient = status in (429, 500, 502, 503, 504) if transient is None else transient
 
 
+class InvalidModelResponse(ProviderError):
+    """A response was received but failed validation; distinct from an uncertain POST."""
+
+
 def network_reason(error):
     return error.reason if isinstance(error, URLError) else error
 
@@ -48,15 +52,16 @@ def network_message(error):
     return 'не удалось подключиться'
 
 
-def read_response(request, opener, max_bytes):
-    for timeout in (8, 12):
+def read_response(request, opener, max_bytes, timeouts=(8, 12)):
+    """Read with one retry per timeout; a source may need a longer handshake budget."""
+    for index, timeout in enumerate(timeouts):
         try:
             with opener(request, timeout=timeout) as response:
                 return response.read(max_bytes + 1)
         except HTTPError as error:
-            if timeout == 12 or error.code not in RETRYABLE_HTTP or (error.headers or {}).get('Retry-After'):
+            if index == len(timeouts) - 1 or error.code not in RETRYABLE_HTTP or (error.headers or {}).get('Retry-After'):
                 raise
             error.close()
         except NETWORK_ERRORS as error:
-            if timeout == 12 or isinstance(network_reason(error), SSLCertVerificationError):
+            if index == len(timeouts) - 1 or isinstance(network_reason(error), SSLCertVerificationError):
                 raise

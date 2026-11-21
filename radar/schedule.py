@@ -1,0 +1,265 @@
+"""Durable hourly scheduler with a working-hours window and single-flight runs."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import threading
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .settings import flag, number, selected
+
+DEFAULT_START = '08:00'
+DEFAULT_END = '23:00'
+DEFAULT_INTERVAL = 60
+
+
+def _clock(value: str, default: str) -> time:
+    match = re.fullmatch(r'\s*(\d{1,2}):(\d{2})\s*', value or '')
+    if match:
+        hour, minute = int(match[1]), int(match[2])
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            return time(hour, minute)
+    hour, minute = (int(part) for part in default.split(':'))
+    return time(hour, minute)
+
+
+def timezone_info():
+    """Application timezone; falls back to the host zone and reports its name."""
+    name = os.getenv('RADAR_SCHEDULE_TZ', '').strip()
+    if name:
+        try:
+            return ZoneInfo(name), name
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    local = datetime.now().astimezone().tzinfo
+    label = getattr(local, 'key', None) or (local.tzname(None) if local else 'local')
+    return local or timezone.utc, str(label)
+
+
+@dataclass(frozen=True)
+class ScheduleConfig:
+    enabled: bool
+    interval_minutes: int
+    start: time
+    end: time
+    tz: object
+    tz_name: str
+    jev_cap: int
+    deep_cap: int
+    max_seconds: int
+    limit: int
+
+    @classmethod
+    def load(cls):
+        tz, tz_name = timezone_info()
+        return cls(
+            # Automatic collection needs an explicit source list; no hidden default network calls.
+            enabled=flag('RADAR_SCHEDULE_ENABLED') and flag('RADAR_MVP_ENABLED') and bool(selected('RADAR_POLL_SOURCES')),
+            interval_minutes=number('RADAR_SCHEDULE_INTERVAL_MINUTES', DEFAULT_INTERVAL, 5, 1440),
+            start=_clock(os.getenv('RADAR_SCHEDULE_START', ''), DEFAULT_START),
+            end=_clock(os.getenv('RADAR_SCHEDULE_END', ''), DEFAULT_END),
+            tz=tz, tz_name=tz_name,
+            jev_cap=number('RADAR_SCHEDULE_JEV_CAP', 20, 0, 50),
+            deep_cap=number('RADAR_SCHEDULE_DEEP_CAP', 10, 0, 25),
+            max_seconds=number('RADAR_SCHEDULE_MAX_SECONDS', 600, 30, 3600),
+            limit=number('RADAR_POLL_LIMIT', 10, 1, 30),
+        )
+
+    def local(self, moment=None):
+        return (moment or datetime.now(timezone.utc)).astimezone(self.tz)
+
+    def in_window(self, moment=None) -> bool:
+        """True inside [start, end); an end before start means an overnight window."""
+        current = self.local(moment).time()
+        if self.start == self.end:
+            return True
+        if self.start < self.end:
+            return self.start <= current < self.end
+        return current >= self.start or current < self.end
+
+    def window_label(self) -> str:
+        return f'{self.start.strftime("%H:%M")}–{self.end.strftime("%H:%M")}'
+
+    def next_window_start(self, moment=None) -> datetime:
+        current = self.local(moment)
+        candidate = current.replace(hour=self.start.hour, minute=self.start.minute,
+                                    second=0, microsecond=0)
+        if candidate <= current:
+            candidate += timedelta(days=1)
+        return candidate
+
+    def due(self, last_started: datetime | None, moment=None) -> bool:
+        if not self.enabled or not self.in_window(moment):
+            return False
+        if last_started is None:
+            return True
+        return self.local(last_started) + timedelta(minutes=self.interval_minutes) <= self.local(moment)
+
+    def next_run(self, last_started: datetime | None, moment=None) -> datetime | None:
+        if not self.enabled:
+            return None
+        now = self.local(moment)
+        if not self.in_window(now):
+            return self.next_window_start(now)
+        if last_started is None:
+            return now
+        planned = self.local(last_started) + timedelta(minutes=self.interval_minutes)
+        return max(now, planned)
+
+    def describe(self) -> dict:
+        return {'enabled': self.enabled, 'interval_minutes': self.interval_minutes,
+                'window': self.window_label(), 'start': self.start.strftime('%H:%M'),
+                'end': self.end.strftime('%H:%M'), 'timezone': self.tz_name,
+                'jev_cap_per_run': self.jev_cap, 'deep_cap_per_run': self.deep_cap,
+                'max_seconds_per_run': self.max_seconds, 'limit_per_source': self.limit}
+
+
+def setup(con):
+    con.execute('''CREATE TABLE IF NOT EXISTS schedule_runs (
+        id INTEGER PRIMARY KEY, trigger TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running',
+        started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, finished_at TEXT,
+        summary TEXT NOT NULL DEFAULT '{}'
+    )''')
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS uniq_running_schedule ON schedule_runs(status) WHERE status='running'")
+    con.execute('CREATE INDEX IF NOT EXISTS idx_schedule_runs_started ON schedule_runs(started_at DESC)')
+
+
+def _parse_stamp(value):
+    if not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(str(value).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+class Scheduler:
+    """One durable run at a time; execution happens in a background thread."""
+
+    def __init__(self, store, scan, process, *, config_factory=ScheduleConfig.load):
+        self.store, self.scan, self.process = store, scan, process
+        self.config_factory = config_factory
+        self._thread = None
+        self._lock = threading.Lock()
+
+    def recover(self):
+        minutes = number('RADAR_SCHEDULE_STALE_MINUTES', 30, 1, 720)
+        with self.store.connect() as con:
+            changed = con.execute('''UPDATE schedule_runs SET status='interrupted', finished_at=CURRENT_TIMESTAMP
+                WHERE status='running' AND started_at <= datetime('now', ?)''', (f'-{minutes} minutes',)).rowcount
+        return changed
+
+    def _last_run(self):
+        with self.store.connect() as con:
+            return con.execute('''SELECT * FROM schedule_runs ORDER BY id DESC LIMIT 1''').fetchone()
+
+    def _running(self):
+        with self.store.connect() as con:
+            return con.execute("SELECT * FROM schedule_runs WHERE status='running' ORDER BY id DESC LIMIT 1").fetchone()
+
+    def status(self):
+        config = self.config_factory()
+        last = self._last_run()
+        running = self._running()
+        last_started = _parse_stamp(last['started_at']) if last else None
+        summary = json.loads(last['summary']) if last and last['summary'] else {}
+        usage = self.store.model_usage()
+        next_run = None if running else config.next_run(last_started)
+        return {
+            **config.describe(),
+            'running': bool(running),
+            'running_since': running['started_at'] if running else None,
+            'last_run': {'id': last['id'], 'trigger': last['trigger'], 'status': last['status'],
+                         'started_at': last['started_at'], 'finished_at': last['finished_at'],
+                         'summary': summary} if last else None,
+            'next_run': next_run.isoformat(timespec='seconds') if next_run else None,
+            'next_run_local': next_run.strftime('%d.%m %H:%M') if next_run else None,
+            'in_window': config.in_window(),
+            'usage': usage,
+        }
+
+    def trigger(self, trigger='manual'):
+        """Create one queued run unless one is already active. Idempotent for parallel clicks."""
+        with self._lock:
+            try:
+                with self.store.connect() as con:
+                    cursor = con.execute("INSERT INTO schedule_runs(trigger,status) VALUES(?,'running')", (trigger,))
+                    return {'id': int(cursor.lastrowid), 'created': True}
+            except sqlite3.IntegrityError:
+                running = self._running()
+                return {'id': int(running['id']) if running else None, 'created': False,
+                        'reason': 'already_running'}
+
+    def start(self, trigger='manual'):
+        """Trigger a run and execute it in a daemon thread."""
+        created = self.trigger(trigger)
+        if not created['created']:
+            return created
+        thread = threading.Thread(target=self._execute, args=(created['id'],), daemon=True,
+                                  name='radar-schedule-run')
+        with self._lock:
+            self._thread = thread
+        thread.start()
+        return created
+
+    def tick(self):
+        """Called periodically by the background thread; never blocks on the full run."""
+        config = self.config_factory()
+        if not config.enabled:
+            return {'started': False, 'reason': 'disabled'}
+        if self._running():
+            return {'started': False, 'reason': 'already_running'}
+        last = self._last_run()
+        last_started = _parse_stamp(last['started_at']) if last else None
+        if not config.due(last_started):
+            return {'started': False, 'reason': 'not_due' if config.in_window() else 'night'}
+        return {**self.start('schedule'), 'reason': 'started'}
+
+    def _execute(self, run_id):
+        config = self.config_factory()
+        started = datetime.now(timezone.utc)
+        before_usage = self.store.model_usage()
+        before_stats = self.store.stats()
+        sources = [value for value in selected('RADAR_POLL_SOURCES')]
+        summary = {'sources': [], 'errors': [], 'stop': 'empty',
+                   'jev_calls': 0, 'deep_calls': 0, 'dossiers': 0, 'added': 0,
+                   'tokens': 0, 'errors_count': 0}
+        try:
+            if sources:
+                request = {'sources': sources, 'limit': config.limit, 'auto_pipeline': True,
+                           'filters': {'required': os.getenv('RADAR_POLL_REQUIRED') or '1С',
+                                       'exclude': os.getenv('RADAR_POLL_EXCLUDE', '')}}
+                collection = self.scan(self.store, request)
+                summary['sources'] = collection['items']
+                summary['errors'] = [item['source'] for item in collection['items'] if item.get('error')]
+            processed = self.process(self.store, config.jev_cap, config.deep_cap, config.max_seconds)
+            if isinstance(processed, dict):
+                summary.update(processed)
+        except Exception as error:  # noqa: BLE001 - a run must never leave the lock behind
+            summary['errors'].append(type(error).__name__)
+            summary['stop'] = 'exception'
+        after_usage = self.store.model_usage()
+        after_stats = self.store.stats()
+
+        def delta(before, after, key):
+            return max(0, int(after.get(key, 0)) - int(before.get(key, 0)))
+
+        summary.update({
+            'duration_s': round((datetime.now(timezone.utc) - started).total_seconds(), 1),
+            'added': delta(before_stats, after_stats, 'total'),
+            'dossiers': delta(before_stats, after_stats, 'dossiers'),
+            'tokens': delta(before_usage, after_usage, 'tokens'),
+            'errors_count': delta(before_usage, after_usage, 'errors'),
+        })
+        with self.store.connect() as con:
+            con.execute("UPDATE schedule_runs SET status=?,finished_at=CURRENT_TIMESTAMP,summary=? WHERE id=?",
+                        ('failed' if summary['stop'] == 'exception' else 'finished',
+                         json.dumps(summary, ensure_ascii=False), run_id))
+        with self._lock:
+            self._thread = None
+        return summary

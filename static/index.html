@@ -8,8 +8,8 @@
   <meta name="description" content="Radar Project — поиск проектов, заказов и вакансий в одном рабочем пространстве.">
   <title>Radar Project</title>
   <link rel="icon" type="image/svg+xml" href="/static/radar-mark.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=work-mode-1">
-  <script src="/static/app.js?v=work-mode-1" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=0.5.1">
+  <script src="/static/app.js?v=0.5.1" defer></script>
 </head>
 <body>
 <div class="app-shell">
@@ -25,8 +25,8 @@
       <button data-tab="chat" class="nav-button" aria-pressed="false"><span class="nav-icon" aria-hidden="true">▤</span> Чат</button>
     </nav>
     <div class="work-mode" role="group" aria-label="Рабочий режим" id="work-mode">
-      <button type="button" data-mode="dev" aria-pressed="false" title="Разработка">DEV <span id="count-dev">—</span></button>
-      <button type="button" data-mode="cons" aria-pressed="false" title="Консультации">CONS <span id="count-cons">—</span></button>
+      <button type="button" data-mode="dev" aria-pressed="false" aria-controls="lead-list" title="Показать только задачи на разработку">DEV <span id="count-dev">—</span></button>
+      <button type="button" data-mode="cons" aria-pressed="false" aria-controls="lead-list" title="Показать только консультации">CONS <span id="count-cons">—</span></button>
     </div>
     </div>
   </header>
@@ -46,15 +46,24 @@
         <div class="stat-card"><span class="stat-label">Проектный формат <span class="stat-symbol">⌁</span></span><div class="stat-value" id="stat-projects">—</div><div class="stat-description">по текстовым признакам</div></div>
       </section>
       <p id="commercial-stats" class="crm-muted" aria-live="polite"></p>
-      <div class="pipeline-bar" aria-label="Конвейер обработки"><span class="pipeline-name"><b class="pipeline-icon" aria-hidden="true">◈</b> Конвейер</span><span class="pipeline-step">01 · Анализ</span><span class="pipeline-step">02 · Обогащение</span><span class="pipeline-step">03 · Черновик</span><span class="pipeline-status" id="queue-count">Очередь: 0</span></div>
-      <div class="section-heading"><h2>Найденные возможности <span id="results-count" class="muted-count"></span></h2><div class="tool-actions"><button id="jobs-open" class="small-link" title="Просмотреть этапы обработки и ошибки">Очередь</button><button id="demo-seed" class="small-link" title="Добавить вымышленные примеры">+ Демо</button><button id="demo-clear" class="small-link" title="Удалить только вымышленные примеры">Убрать демо</button><div class="drop-wrap"><button class="export-button" id="export-button">Экспорт <span>⌄</span></button><div class="export-menu hidden" id="export-menu"><a href="/api/export.csv">CSV / Excel</a><a href="/api/export.json">JSON</a></div></div></div></div>
+      <div class="pipeline-bar" aria-label="Конвейер обработки"><span class="pipeline-name"><b class="pipeline-icon" aria-hidden="true">◈</b> Конвейер</span><span class="pipeline-step">01 · Квалификация</span><span class="pipeline-step">02 · Глубокий анализ</span><span class="pipeline-step">03 · Досье</span><span class="pipeline-status" id="queue-count">Очередь: 0</span></div>
+      <div class="scheduler-bar" id="scheduler-bar" aria-label="Автоматическое обновление">
+        <span class="scheduler-dot" id="scheduler-dot" data-state="off" aria-hidden="true"></span>
+        <span class="scheduler-main" id="scheduler-state">Автообновление: проверяем…</span>
+        <span class="scheduler-meta" id="scheduler-window"></span>
+        <span class="scheduler-meta" id="scheduler-last"></span>
+        <span class="scheduler-meta" id="scheduler-next"></span>
+        <button type="button" class="small-link" id="scheduler-run">Обновить сейчас</button>
+      </div>
+      <p id="scheduler-stats" class="crm-muted" aria-live="polite"></p>
+      <div class="section-heading"><h2>Найденные возможности <span id="results-count" class="muted-count"></span></h2><div class="tool-actions"><button id="jobs-open" class="small-link" title="Просмотреть этапы обработки и ошибки">Очередь</button><div class="drop-wrap"><button class="export-button" id="export-button">Экспорт <span>⌄</span></button><div class="export-menu hidden" id="export-menu"><a href="/api/export.csv">CSV / Excel</a><a href="/api/export.json">JSON</a></div></div></div></div>
       <div class="filter-panel">
         <label class="searchbox"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg><input id="query" maxlength="120" placeholder="Поиск по задачам, компаниям, описаниям…" aria-label="Поиск"></label>
-        <select id="source-filter" aria-label="Источник"><option value="all">Все источники</option><option value="demo">Демо</option></select>
+        <select id="source-filter" aria-label="Источник"><option value="all">Все источники</option></select>
         <select id="task-type-filter" aria-label="Тип задачи"><option value="all">Все типы задач</option><option value="development">Разработка</option><option value="consultation">Консультация</option><option value="other">Другие задачи</option><option value="unclear">Нужно уточнить</option><option value="pending">Не классифицировано</option></select>
         <select id="config-filter" aria-label="Конфигурации 1С"><option value="all">Все специализации</option><optgroup label="Конфигурации 1С"><option value="РКБ / ЖКХ">РКБ / ЖКХ</option><option value="БП">БП</option><option value="УТ">УТ</option><option value="ЗУП">ЗУП</option><option value="УНФ">УНФ</option><option value="ERP">ERP</option><option value="КА">КА</option><option value="УПП">УПП</option><option value="Документооборот">Документооборот</option></optgroup></select>
         <select id="project-filter" aria-label="Формат"><option value="0">Любой формат</option><option value="orders">Фриланс-заказы</option><option value="1">Проектный формат</option><option value="small">Небольшие задачи</option><option value="project_jobs">Проектные вакансии</option><option value="other_jobs">Другие вакансии</option></select>
-        <select id="route-filter" class="hidden" aria-label="Квалификация"><option value="feed">Основная лента</option><option value="KEEP">KEEP</option><option value="REVIEW">REVIEW</option><option value="REJECT">REJECT · аудит</option></select>
+        <select id="route-filter" class="hidden" aria-label="Квалификация"><option value="feed">Основная лента</option><option value="KEEP">KEEP</option><option value="REVIEW">REVIEW</option><option value="REJECT">REJECT · аудит</option><option value="intake">Без сигнала · аудит отбора</option></select>
         <select id="sort" aria-label="Сортировка"><option value="score">По релевантности</option><option value="newest">По дате</option><option value="oldest">Сначала старые</option></select>
       </div>
       <div class="column-head"><span>ПРОЕКТ / КОМПАНИЯ</span><span>СПЕЦИАЛИЗАЦИЯ</span><span>ОЦЕНКА</span><span>СТАТУС</span><span></span></div>

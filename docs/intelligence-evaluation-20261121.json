@@ -1,0 +1,55 @@
+{
+ "mode": "live",
+ "dataset": 49,
+ "prompt_versions": {
+  "jev": "jev-commercial/1",
+  "deepseek": "deep-radar/4",
+  "ranking": "ranking/1"
+ },
+ "matched": 12,
+ "metrics": {
+  "A_jev": {
+   "items": 12,
+   "precision": 1.0,
+   "recall": 0.5,
+   "false_reject_rate": 0.0,
+   "false_keep_rate": 0.0,
+   "accuracy": 0.5
+  },
+  "B_deepseek": {
+   "items": 12,
+   "precision": null,
+   "recall": 0.0,
+   "false_reject_rate": 0.0,
+   "false_keep_rate": 0.0,
+   "accuracy": 0.5
+  },
+  "C_combined": {
+   "items": 12,
+   "precision": 1.0,
+   "recall": 0.5,
+   "false_reject_rate": 0.0,
+   "false_keep_rate": 0.0,
+   "accuracy": 0.5
+  },
+  "D_validated": {
+   "items": 12,
+   "precision": 1.0,
+   "recall": 0.5,
+   "false_reject_rate": 0.0,
+   "false_keep_rate": 0.0,
+   "accuracy": 0.5
+  }
+ },
+ "technical": {
+  "work_types": 0.476,
+  "configuration": 0.417
+ },
+ "dossier_completeness": 0.927,
+ "usage": {
+  "runs": 24,
+  "avg_duration_ms": 1945,
+  "total_tokens": 50016,
+  "tokens_per_publication": 25008
+ }
+}

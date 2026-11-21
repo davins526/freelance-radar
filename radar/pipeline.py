@@ -2,57 +2,111 @@
 from __future__ import annotations
 import os
 import json
+import time
 from hashlib import sha256
 from radar.ai import CloudAnalyzer, cloud_configuration, PLUSVIBE, PLUSVIBE_PAID_MODEL
 from radar.hh import HHClient, HHError
 from radar import crm
 from radar.sources import telegram_lead
-from radar import qualification as jev, dossier
+from radar import qualification as jev, dossier, classification, validation
 from radar.settings import cloud_allowed, flag
-from radar.transport import ProviderError
+from radar.transport import InvalidModelResponse, ProviderError
 
 
 def cached(store, lead, stage, model, version, state, call):
     key = sha256(json.dumps([model, version, state], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     result = store.cached_result(stage, key)
-    if result is None:
-        delay = store.model_cooldown(stage)
-        if delay:
-            raise ProviderError('Провайдер на паузе после отказа', delay=delay, transient=True)
-        if not store.reserve_model_call(stage):
-            raise ProviderError('Дневной лимит фоновых вызовов модели исчерпан')
-        try:
-            result = call()
-        except ProviderError as error:
-            if error.status in (401,402,429) or 'decisions_upstream_refused' in str(error):
-                minimum = 60 if error.status == 429 else 300
-                delay = store.model_cooldown(stage, max(error.delay or 0, minimum))
-                if error.transient:
-                    error.delay = max(error.delay or 0, delay)
-            raise
-        store.cache_result(stage, key, model, version, lead['id'], result)
+    if result is not None:
+        return {**result, 'cached': True} if isinstance(result, dict) else result
+    delay = store.model_cooldown(stage)
+    if delay:
+        raise ProviderError('Провайдер на паузе после отказа', delay=delay, transient=True)
+    call_id = store.reserve_model_call(stage, lead_id=lead.get('id'), model=model)
+    if call_id is None:
+        raise ProviderError('Дневной лимит фоновых вызовов модели исчерпан')
+    started = time.monotonic()
+    try:
+        result = call()
+    except ProviderError as error:
+        store.finish_model_call(call_id, status='error', error=str(error),
+                                duration_ms=round((time.monotonic() - started) * 1000))
+        if error.status in (401,402,429) or 'decisions_upstream_refused' in str(error):
+            minimum = 60 if error.status == 429 else 300
+            delay = store.model_cooldown(stage, max(error.delay or 0, minimum))
+            if error.transient:
+                error.delay = max(error.delay or 0, delay)
+        raise
+    except Exception as error:
+        store.finish_model_call(call_id, status='error', error=f'{type(error).__name__}: {error}',
+                                duration_ms=round((time.monotonic() - started) * 1000))
+        raise
+    store.finish_model_call(call_id, status='ok', result=result,
+                            duration_ms=round((time.monotonic() - started) * 1000))
+    store.cache_result(stage, key, model, version, lead['id'], result)
     return result
+
+
+def uncached(result):
+    """Split the cache marker from the stored result (a cached answer is not a paid call)."""
+    if isinstance(result, dict):
+        return bool(result.get('cached')), {key: value for key, value in result.items() if key != 'cached'}
+    return False, result
 
 
 def qualify(store, lead, factory):
     if reason := jev.rule_rejection(lead):
         return {'route':'REJECT', 'reason':reason, 'analyze':False}
     _, key = cloud_configuration()
-    if factory or (cloud_allowed(lead) and flag('RADAR_JEV_ENABLED')):
+    if cloud_allowed(lead) and (factory or flag('RADAR_JEV_ENABLED')):
         model = os.getenv('RADAR_JEV_MODEL') or jev.MODEL
-        try:
-            result = cached(store, lead, 'qualify', model, jev.VERSION, jev.state_for(lead),
-                            lambda: (factory() if factory else jev.JevClient(key, model=model)).classify(lead))
-        except ProviderError as error:
-            if error.status not in (400,401,402):
-                raise
-            if flag('RADAR_DEEP_REVIEW') and cloud_allowed(lead) and lead['score'] >= 60 and error.status != 402:
-                return {'route':'REVIEW','reason':str(error),'analyze':True}
-            raise
-        route, reason = jev.route(result['value'], excerpt=lead['description_excerpt'])
-        return {**result, 'route':route, 'reason':reason, 'analyze':route == 'KEEP' or route == 'REVIEW' and flag('RADAR_DEEP_REVIEW')}
+        if flag('RADAR_INTELLIGENCE_V2', True):
+            return commercial_classification(store, lead, factory, key, model)
+        state = jev.state_for(lead)
+        cached_hit, result = uncached(cached(store, lead, 'qualify', model, jev.VERSION, state,
+                        lambda: (factory() if factory else jev.JevClient(key, model=model)).classify(lead)))
+        route, reason = jev.route(result['value'], excerpt=state['description_excerpt'])
+        if not cached_hit:
+            store.record_intelligence_run(lead_id=lead['id'], stage='qualify', model=model,
+                                          prompt_version=jev.VERSION, source_hash=source_hash(lead),
+                                          raw=result.get('raw'), structured=result.get('value'),
+                                          usage=result.get('usage'), duration_ms=result.get('duration_ms'))
+        return {**result, 'schema_version':jev.VERSION, 'route':route, 'reason':reason,
+                'analyze':route == 'KEEP' or route == 'REVIEW' and flag('RADAR_DEEP_REVIEW')}
     return {'route':'REVIEW', 'reason':'Jev выключен или источник не разрешён для облачного анализа',
-            'analyze':cloud_allowed(lead) and flag('RADAR_DEEP_REVIEW') and lead['score'] >= 60}
+            'analyze':False}
+
+
+def commercial_classification(store, lead, factory, key, model):
+    """Jev v2: nature, multi-category work types, relevance, validated route."""
+    state = classification.state_for(lead)
+    cached_hit, result = uncached(cached(store, lead, 'qualify', model, classification.VERSION, state,
+                    lambda: (factory() if factory else jev.JevClient(key, model=model)).classify(
+                        lead, questions=classification.QUESTIONS, state=state)))
+    values = classification.normalize(result['raw'])
+    source = f"{lead['title']} {lead['description']}"
+    excerpt = bool(state['description_excerpt'])
+    quotes = classification.evidence(source, values)
+    checked = validation.validate_classification(values, source=source, evidence=quotes, excerpt=excerpt)
+    route, reason = classification.route(values, excerpt=excerpt)
+    adjusted, note = validation.safe_route(route, checked)
+    if note:
+        reason = f'{reason} · {note}' if adjusted == route else note
+    record = {'ok': checked['ok'], 'issues': checked['issues'], 'warnings': checked['warnings'],
+              'values': checked['values'], 'explanation': classification.explain(values),
+              'evidence': classification.evidence(source, values),
+              'prompt_version': classification.VERSION, 'model': model}
+    if not cached_hit:
+        store.record_intelligence_run(lead_id=lead['id'], stage='qualify', model=model,
+                                      prompt_version=classification.VERSION, source_hash=source_hash(lead),
+                                      raw=result.get('raw'), structured=record,
+                                      usage=result.get('usage'), duration_ms=result.get('duration_ms'))
+    return {**result, 'value': values, 'classification': record, 'schema_version': classification.VERSION,
+            'route': adjusted, 'reason': reason,
+            'analyze': adjusted in ('KEEP', 'REVIEW') or flag('RADAR_REJECT_ANALYSIS')}
+
+
+def source_hash(lead):
+    return sha256(f"{lead['title']}\n{lead['description']}".encode('utf-8')).hexdigest()
 
 
 def local_analysis(lead):
@@ -70,9 +124,9 @@ def local_analysis(lead):
     }
 
 
-def process_one(store, ai_factory=None, hh_factory=None, jev_factory=None):
+def process_one(store, ai_factory=None, hh_factory=None, jev_factory=None, priority=(), stages=None):
     """Run one queued stage. Returns None when queue is empty, otherwise stage result."""
-    job=store.claim_next()
+    job=store.claim_next(priority, stages)
     if job is None:
         return None
     lead_id=job['lead_id']
@@ -87,15 +141,40 @@ def process_one(store, ai_factory=None, hh_factory=None, jev_factory=None):
         if job['stage']=='qualify':
             result = qualify(store, lead, jev_factory)
         elif job['stage']=='deep':
-            if not ai_factory and not cloud_allowed(lead):
+            rejected = lead['route'] == 'REJECT'
+            if rejected and not flag('RADAR_REJECT_ANALYSIS'):
+                outcome['status'] = store.finish_job(job, False, 'DeepSeek: публикация отклонена')
+                return outcome
+            if not cloud_allowed(lead):
                 raise ProviderError('DeepSeek: передача с этого источника не разрешена')
             _, key = cloud_configuration()
             model = os.getenv('RADAR_DEEP_MODEL') or PLUSVIBE_PAID_MODEL
+            qualified = (lead.get('commercial_classification') or {}).get('values')
             def invoke():
                 ai = ai_factory() if ai_factory else CloudAnalyzer(key, model=model, provider=PLUSVIBE)
-                return {**dossier.analyze(ai, lead), 'model': model}
-            result = cached(store, lead, 'deep', model, dossier.VERSION, dossier.state_for(lead), invoke)
-            result = {**result, 'enrich': lead['source']=='hh' and bool(lead['employer_id'])}
+                return {**dossier.analyze(ai, lead, qualified), 'model': model}
+            cached_hit, result = uncached(cached(store, lead, 'deep', model, dossier.VERSION,
+                                                 dossier.state_for(lead), invoke))
+            checked = result.get('validation') or {}
+            route = lead['route'] or 'REVIEW'
+            if qualified:
+                route, note = validation.apply_dossier(route, checked)
+                if note:
+                    checked['route_note'] = note
+            dossier_value = result['dossier']
+            suspect = bool(rejected and (dossier_value.get('recommendation') == 'respond'
+                                         or (dossier_value.get('confidence') or 0) >= .7
+                                         and dossier_value.get('task_category') in ('development', 'consultation')))
+            if suspect:
+                checked['false_negative_suspect'] = True
+            if not cached_hit:
+                store.record_intelligence_run(lead_id=lead['id'], stage='deep', model=model,
+                                              prompt_version=dossier.VERSION, source_hash=source_hash(lead),
+                                              raw=result.get('raw'), structured=dossier_value,
+                                              usage=result.get('usage'), duration_ms=result.get('duration_ms'))
+            result = {**result, 'validation': checked, 'route': route,
+                      'false_negative_suspect': suspect,
+                      'enrich': lead['source']=='hh' and bool(lead['employer_id'])}
         elif job['stage']=='classify':
             if flag('RADAR_MVP_ENABLED') and not cloud_allowed(lead):
                 raise ProviderError('Источник не разрешён для облачного анализа')
@@ -141,7 +220,9 @@ def process_one(store, ai_factory=None, hh_factory=None, jev_factory=None):
         outcome['status']=store.finish_job(job,True,result=result)
     except Exception as exc:
         delay = None
-        if isinstance(exc, ProviderError) and exc.transient:
+        if isinstance(exc, InvalidModelResponse) and job['attempts'] == 1:
+            delay = 30
+        elif isinstance(exc, ProviderError) and exc.transient:
             delay = max(exc.delay or 0, min(900, 10 * 2 ** min(job['attempts'], 6)))
         error = str(exc) if isinstance(exc, (ProviderError, HHError)) else f'Внутренняя ошибка этапа: {type(exc).__name__}'
         outcome['status']=store.finish_job(job,False,error,retry_delay=delay)

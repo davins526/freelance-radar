@@ -40,6 +40,22 @@ class ServerTests(unittest.TestCase):
     def test_01_health(self):
         s,data,_=self.get('/api/health');self.assertEqual(s,200);self.assertTrue(json.loads(data)['ok'])
 
+    def test_intelligence_runs_endpoint_returns_audit_trail(self):
+        lead_id,_=self.store.upsert(normalize_vacancy({'id':'intel-api','title':'Доработка 1С:ЖКХ',
+                                                       'description':'Добавить колонку'},source='manual'))
+        self.store.record_intelligence_run(lead_id=lead_id,stage='qualify',model='typesafe/jev-1.14',
+            prompt_version='jev-commercial/1',source_hash='a'*64,raw={'answers':{}},
+            structured={'nature':'CLIENT_PROJECT'},usage={'input_tokens':10,'output_tokens':5},duration_ms=100)
+        s,data,_=self.get(f'/api/v1/leads/{lead_id}/intelligence')
+        items=json.loads(data)['items']
+        self.assertEqual((s,len(items)),(200,1))
+        self.assertEqual(items[0]['prompt_version'],'jev-commercial/1')
+        self.assertEqual(items[0]['structured']['nature'],'CLIENT_PROJECT')
+        self.assertEqual(items[0]['prompt_tokens'],10)
+        with self.assertRaises(HTTPError) as error:
+            self.get('/api/v1/leads/999999/intelligence')
+        self.assertEqual(error.exception.code,404)
+
     def test_marketplace_search_deduplicates_and_filters_orders(self):
         open_path = '/freelance/1s-programmirovanie-83/pechatnaya-forma-80001/'
         closed_path = '/freelance/1s-programmirovanie-83/zakrytaya-80002/'

@@ -19,7 +19,7 @@ def decisions(*, relevant=True):
     for name, q in qualification.QUESTIONS.items():
         kind = q['type']
         if kind == 'noul':
-            value = .98 if relevant and name != 'employment' else .02
+            value = .98 if name == 'sufficient' or relevant and name not in ('employment', 'non_order', 'integration') else .02
         elif kind == 'choice':
             value = next(iter(q['criteria']))
         else:
@@ -37,7 +37,10 @@ class MVPTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        # Legacy Jev contract (single-category questions) is covered explicitly; the
+        # commercial classification engine is tested in test_intelligence.py.
         env = patch.dict(os.environ, {'RADAR_MVP_ENABLED':'1', 'RADAR_JEV_ENABLED':'1', 'RADAR_CLOUD_SOURCES':'fl',
+                                      'RADAR_INTELLIGENCE_V2':'0',
                                       'RADAR_HOURLY_COST_RUB':'1000','RADAR_MAX_RETRIES':'1','PLUSVIBE_API_KEY':'sk-pv-test'}, clear=True)
         env.start()
         self.addCleanup(env.stop)
@@ -110,7 +113,10 @@ class MVPTests(unittest.TestCase):
 
     def test_invalid_response_is_review_not_reject(self):
         lead_id, _ = self.store.upsert(self.publication, auto_pipeline=True)
-        with patch('radar.qualification.open_jev',return_value=io.BytesIO(b'{broken')):
+        with patch('radar.qualification.open_jev',side_effect=lambda *_a, **_k: io.BytesIO(b'{broken')):
+            self.assertEqual(process_one(self.store)['status'], 'retry_scheduled')
+            with self.store.connect() as con:
+                con.execute("UPDATE processing_jobs SET available_at=datetime('now','-1 seconds')")
             self.assertEqual(process_one(self.store)['status'], 'failed')
         self.assertEqual(self.store.get(lead_id)['route'], 'REVIEW')
 

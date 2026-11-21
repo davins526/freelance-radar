@@ -24,11 +24,11 @@ def retry_after(value):
 
 
 class ProviderError(Exception):
-    def __init__(self, message, *, status=None, delay=None, transient=False):
+    def __init__(self, message, *, status=None, delay=None, transient=None):
         super().__init__(message)
         self.status = status
         self.delay = delay
-        self.transient = transient or status in (429, 500, 502, 503, 504)
+        self.transient = status in (429, 500, 502, 503, 504) if transient is None else transient
 
 
 def network_reason(error):

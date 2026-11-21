@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 
 from radar import dossier, qualification
 from radar.core import normalize_vacancy
+from radar.jev_http import PhaseError
 from radar.pipeline import process_batch, process_one
 from radar.storage import Store
 
@@ -23,7 +24,12 @@ def decisions(*, relevant=True):
             value = next(iter(q['criteria']))
         else:
             value = 1.9 if relevant else .05
-        answers[name] = {'type':kind, kind:value, 'confidence':.9}
+        answer = {'type':kind, kind:value}
+        if kind == 'choice':
+            answer.update(confidence=.9, probabilities={option: int(option == value) for option in q['criteria']})
+        elif kind == 'score':
+            answer.update(confidence=.9, probabilities={'0': .05, '1': 0, '2': .95} if relevant else {'0': .95, '1': .05, '2': 0})
+        answers[name] = answer
     return {'answers':answers,'usage':{'input_tokens':300}}
 
 
@@ -44,7 +50,13 @@ class MVPTests(unittest.TestCase):
         def opener(request, timeout):
             req = json.loads(request.data)
             self.assertEqual(req['model'], qualification.MODEL)
-            self.assertEqual(request.full_url, qualification.URL)
+            self.assertEqual(request.full_url, 'https://plusvibeapi.ru/v1/decisions')
+            self.assertEqual(request.get_method(), 'POST')
+            self.assertEqual(request.unredirected_hdrs.get('Authorization'), 'Bearer sk-pv-test')
+            self.assertEqual(request.get_header('Content-type'), 'application/json')
+            self.assertEqual(set(req), {'model', 'state', 'questions'})
+            self.assertEqual(req['state']['title'], self.publication['title'])
+            self.assertEqual({q['type'] for q in req['questions'].values()}, {'noul', 'choice', 'score'})
             requests.append(req)
             return io.BytesIO(json.dumps(decisions()).encode())
         class Deep:
@@ -60,6 +72,13 @@ class MVPTests(unittest.TestCase):
         self.assertEqual(process_one(self.store, ai_factory=Deep)['status'], 'completed')
         lead = self.store.get(lead_id)
         self.assertEqual(lead['route'], 'KEEP')
+        qualification_value = lead['qualification']['value']
+        self.assertEqual(qualification_value['one_c'], .98)
+        self.assertNotIn('one_c', qualification_value['evidence'])
+        self.assertEqual(qualification_value['evidence']['configuration']['probabilities']['housing'], 1)
+        self.assertEqual(qualification_value['evidence']['fit']['probabilities']['2'], .95)
+        self.assertEqual(qualification_value['preliminary_score'], 95)
+        self.assertEqual(qualification_value['confidence'], .9)
         self.assertEqual(lead['pipeline_state'], 'ready')
         self.assertEqual(lead['dossier']['facts'], ['Добавить колонку'])
         self.assertEqual(lead['commercial']['profit_rub'], [4000,6000])
@@ -75,7 +94,7 @@ class MVPTests(unittest.TestCase):
         lead_id, _ = self.store.upsert(self.publication, auto_pipeline=True)
         def rate_limited(*args, **kwargs):
             raise HTTPError(qualification.URL,429,'limited',{'Retry-After':'120'},io.BytesIO(b'{}'))
-        with patch('radar.qualification.urlopen',side_effect=rate_limited):
+        with patch('radar.qualification.open_jev',side_effect=rate_limited):
             self.assertEqual(process_one(self.store)['status'], 'retry_scheduled')
         self.store = Store(self.store.path)
         self.assertIsNone(self.store.claim_next())
@@ -83,7 +102,7 @@ class MVPTests(unittest.TestCase):
         with self.store.connect() as con:
             con.execute("UPDATE processing_jobs SET available_at=datetime('now','-1 seconds')")
             con.execute("UPDATE model_cooldowns SET until=datetime('now','-1 seconds')")
-        with patch('radar.qualification.urlopen',return_value=io.BytesIO(json.dumps(decisions(relevant=False)).encode())):
+        with patch('radar.qualification.open_jev',return_value=io.BytesIO(json.dumps(decisions(relevant=False)).encode())):
             self.assertEqual(process_one(self.store)['status'], 'completed')
         self.assertEqual(self.store.get(lead_id)['route'], 'REJECT')
         self.assertEqual(self.store.count(), 1)
@@ -91,8 +110,19 @@ class MVPTests(unittest.TestCase):
 
     def test_invalid_response_is_review_not_reject(self):
         lead_id, _ = self.store.upsert(self.publication, auto_pipeline=True)
-        with patch('radar.qualification.urlopen',return_value=io.BytesIO(b'{broken')):
+        with patch('radar.qualification.open_jev',return_value=io.BytesIO(b'{broken')):
             self.assertEqual(process_one(self.store)['status'], 'failed')
+        self.assertEqual(self.store.get(lead_id)['route'], 'REVIEW')
+
+    def test_jev_read_timeout_does_not_retry_paid_request(self):
+        lead_id, _ = self.store.upsert(self.publication, auto_pipeline=True)
+        error = PhaseError('response_headers', TimeoutError())
+        with patch('radar.qualification.open_jev', side_effect=error) as send:
+            result = process_one(self.store)
+            self.assertEqual(result['status'], 'failed')
+            self.assertIn('read_timeout (response_headers, TimeoutError)', result['error'])
+            self.assertIsNone(process_one(self.store))
+            self.assertEqual(send.call_count, 1)
         self.assertEqual(self.store.get(lead_id)['route'], 'REVIEW')
 
     def test_local_rule_only_rejects_clear_roles_and_preserves_source(self):
@@ -107,7 +137,7 @@ class MVPTests(unittest.TestCase):
     def test_manual_route_survives_qualification_and_can_be_reset(self):
         lead_id, _ = self.store.upsert(self.publication, auto_pipeline=True)
         self.assertTrue(self.store.review_route(lead_id, 'REJECT'))
-        with patch('radar.qualification.urlopen',return_value=io.BytesIO(json.dumps(decisions()).encode())):
+        with patch('radar.qualification.open_jev',return_value=io.BytesIO(json.dumps(decisions()).encode())):
             self.assertEqual(process_one(self.store)['status'], 'completed')
         lead = self.store.get(lead_id)
         self.assertEqual((lead['route'], lead['automatic_route'], lead['pipeline_state']), ('REJECT','KEEP','rejected'))

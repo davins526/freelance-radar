@@ -3,11 +3,13 @@ import json
 import math
 import re
 import time
+from http.client import HTTPException
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 from .settings import number
 from .transport import ProviderError, retry_after
+from .jev_http import network_error, open_jev, request_id
 from .core import ONE_C_RE
 
 MODEL = 'typesafe/jev-1.14'
@@ -85,7 +87,7 @@ def normalize(raw):
     answers = raw.get('answers') if isinstance(raw, dict) else None
     if not isinstance(answers, dict):
         raise ProviderError('Jev: отсутствует answers')
-    values = {}
+    values, evidence = {}, {}
     for name, question in QUESTIONS.items():
         answer = answers.get(name)
         primitive = question['type']
@@ -100,8 +102,18 @@ def normalize(raw):
             values[name] = 100 * value / (len(question['criteria']) - 1)
         else:
             raise ProviderError(f'Jev: некорректное значение {name}')
+        if primitive != 'noul':
+            details = {}
+            if probability(answer.get('confidence')):
+                details['confidence'] = answer['confidence']
+            distribution = answer.get('probabilities')
+            if isinstance(distribution, dict) and distribution and all(probability(p) for p in distribution.values()):
+                details['probabilities'] = distribution
+            if details:
+                evidence[name] = details
     values['preliminary_score'] = values.pop('fit')
     values['confidence'] = answers['fit']['confidence']
+    values['evidence'] = evidence
     return values
 
 
@@ -109,33 +121,45 @@ class JevClient:
     def __init__(self, key, *, model=MODEL, opener=None):
         if not key.startswith('sk-pv-'):
             raise ProviderError('Jev: требуется ключ PlusVibe')
-        self.key, self.model, self.opener = key, model, opener or urlopen
+        self.key, self.model, self.opener = key, model, opener or open_jev
 
     def classify(self, lead):
         request = Request(URL, data=json.dumps({'model': self.model, 'state': state_for(lead),
                            'questions': QUESTIONS}, ensure_ascii=False).encode(),
-                          headers={'Content-Type': 'application/json'}, method='POST')
+                          headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
         request.add_unredirected_header('Authorization', 'Bearer ' + self.key)
         t = time.monotonic()
+        phase = 'open'
+        status = trace_id = None
         try:
             with self.opener(request, timeout=number('RADAR_JEV_TIMEOUT', 15, 1, 90)) as response:
+                phase = 'response_body'
+                status = getattr(response, 'status', None)
+                trace_id = request_id(getattr(response, 'headers', None))
                 body = response.read(256_001)
                 if len(body) > 256_000:
                     raise ProviderError('Jev: превышен лимит размера ответа')
                 raw = json.loads(body)
         except HTTPError as error:
+            trace_id = request_id(error.headers)
             with error:
-                cause = ''
+                cause = {504: 'upstream_timeout', 502: 'upstream_error', 407: 'proxy_error'}.get(error.code, '')
+                if 300 <= error.code < 400:
+                    cause = 'redirect_blocked'
                 try:
                     if json.loads(error.read(4096)).get('error', {}).get('cause') == 'decisions_upstream_refused':
-                        cause = ' (decisions_upstream_refused)'
-                except (ValueError, AttributeError):
+                        cause = 'decisions_upstream_refused'
+                except (ValueError, AttributeError, OSError, HTTPException):
                     pass
-                raise ProviderError(f'Jev: HTTP {error.code}{cause}', status=error.code,
-                                    delay=retry_after((error.headers or {}).get('Retry-After'))) from error
-        except OSError as error:
-            raise ProviderError('Jev: ошибка сети', transient=True) from error
+                detail = f' ({cause})' if cause else ''
+                trace = f', request_id={trace_id}' if trace_id else ''
+                raise ProviderError(f'Jev: HTTP {error.code}{detail}{trace}', status=error.code,
+                                    delay=retry_after((error.headers or {}).get('Retry-After')),
+                                    transient=error.code == 429) from error
+        except (OSError, HTTPException) as error:
+            raise network_error(error, phase, status, trace_id) from error
         except ValueError as error:
             raise ProviderError('Jev: некорректный JSON') from error
         return {'value': normalize(raw), 'raw': raw, 'usage': raw.get('usage', {}),
-                'duration_ms': round((time.monotonic() - t) * 1000), 'model': self.model}
+                'duration_ms': round((time.monotonic() - t) * 1000), 'model': self.model,
+                'http_status': status, 'request_id': trace_id}

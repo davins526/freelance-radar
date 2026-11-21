@@ -163,6 +163,11 @@
       const link = safeUrl(item.url);
       const ai = item.ai_analysis || {};
       const deep = item.dossier || {};
+      const jev = item.qualification?.value;
+      const jevModel = item.qualification?.model;
+      const percent = v => Number.isFinite(v) ? `${Math.round(v * 100)}%` : '—';
+      const distribution = name => Object.entries(jev?.evidence?.[name]?.probabilities || {})
+        .map(([label, value]) => `${label}: ${percent(value)}`).join(' · ');
       const commercial = item.commercial || {};
       const rubric = {team_fit:'Соответствие команде',feasibility:'Выполнимость',profit:'Потенциальная прибыль',housing:'ЖКХ',freshness:'Свежесть',delegation:'Делегирование',clarity:'Ясность ТЗ',customer:'Надёжность заказчика',repeatability:'Повторные задачи',product:'Тиражирование'};
       const range = (values, unit) => values?.length === 2 ? values.map(v=>Number(v).toLocaleString('ru-RU')).join(' – ') +' '+unit : 'Неизвестно';
@@ -214,6 +219,13 @@
           <div><dt>Себестоимость</dt><dd>${range(commercial.cost_rub,'₽')}${commercial.hourly_cost_rub ? ' · ставка '+Number(commercial.hourly_cost_rub)+' ₽/ч' : ''}</dd></div><div><dt>Потенциальная прибыль</dt><dd>${range(commercial.profit_rub,'₽')}</dd></div>
           <div><dt>Рекомендация</dt><dd>${escapeHtml(({respond:'Откликнуться',review:'Уточнить',decline:'Не откликаться'})[deep.recommendation] || 'Проверить вручную')}</dd></div><div><dt>Конфигурация, версия платформы</dt><dd>${escapeHtml([deep.configuration,deep.platform_version].filter(x=>x && x!=='unknown').join(' · ') || 'Неизвестны')}</dd></div></dl>
           <details class="lead-disclosure"><summary>Из чего сложилась оценка</summary><ul>${Object.entries(commercial.factors || {}).map(([k,v])=>`<li>${escapeHtml(rubric[k] || k)}: ${v.value ?? 'нет данных'} (вес ${v.weight}%)</li>`).join('')}</ul></details>` : ''}
+          ${jev && jevModel ? `<details id="jev-details" class="lead-disclosure"><summary>Квалификация Jev</summary>
+          <p>${escapeHtml(jevModel)} · ${escapeHtml(item.automatic_route)}</p>
+          <dl class="lead-facts"><div><dt>Признаки 1С (Noul)</dt><dd>${percent(jev.one_c)}</dd></div>
+          <div><dt>Конфигурация и категория (Choice)</dt><dd>${escapeHtml(jev.configuration)} · ${escapeHtml(jev.category)}</dd></div>
+          <div><dt>Распределение по конфигурациям</dt><dd>${escapeHtml(distribution('configuration') || '—')}</dd></div>
+          <div><dt>Соответствие профилю (Score)</dt><dd>${percent(jev.preliminary_score / 100)} · уверенность ${percent(jev.confidence)}</dd></div>
+          <div><dt>Распределение по уровням</dt><dd>${escapeHtml(distribution('fit') || '—')}</dd></div></dl></details>` : ''}
           ${runtime.mvp && !item.demo ? `<label>Решение команды <select id="review-route" aria-label="Решение команды">${[['','По автоматической оценке'],['KEEP','Оставить'],['REVIEW','Нужна проверка'],['REJECT','Отклонить']].map(([key,label])=>`<option value="${key}" ${key===item.manual_route?'selected':''}>${label}</option>`).join('')}</select></label>` : ''}
           ${findings('Направления',commercial.opportunities)}${findings('Факты (цитаты)',deep.facts)}${findings('Предположения',deep.assumptions)}${findings('Неизвестные сведения',deep.unknowns)}${findings('Навыки',deep.required_skills)}
           ${hasAI ? `<div class="lead-verdict"><strong>${escapeHtml(ai.fit || 'Оценка')}</strong><p>${escapeHtml(ai.summary)}</p>${ai.fit_reason ? `<p>${escapeHtml(ai.fit_reason)}</p>` : ''}</div>` : ''}

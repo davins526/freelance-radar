@@ -31,7 +31,7 @@
 
 | # | Шаг | Команда | Результат |
 |---|---|---|---|
-| 1 | Собрать архив | `python tools/build_release.py --out …\PRE-RELEASE-0.5.2.zip` | 204 файла, 1 388 189 байт; «Проверка секретов: чисто (.env, базы и ключи не включены)» |
+| 1 | Собрать архив | `python tools/build_release.py --out …\PRE-RELEASE-0.5.2.zip` | 204 файла, 1 388 050 байт, `VERSION.txt` → `Revision: cc083aa`; «Проверка секретов: чисто (.env, базы и ключи не включены)» |
 | 2 | Распаковать в пустой каталог | `python unpack.py …zip …\atlas-room` | один корень `radar-0.5.2`, 204 файла, `.env` и `data/` отсутствуют |
 | 3 | Создать конфиг | `copy .env.example .env` (в скрипте: `shutil.copyfile`) | `.env` 14 395 байт, ключей нет |
 | 4 | Первый запуск | `python main.py --no-browser --port 18775` | `База данных: …\atlas-room\radar-0.5.2\data\leads.sqlite3`; `Radar Project готов: http://127.0.0.1:18775` |
@@ -54,6 +54,7 @@
 | 21 | Дневной лимит | `RADAR_DAILY_MODEL_CALLS=5` → `GET /api/v1/runtime` | `warnings: ["RADAR_DAILY_MODEL_CALLS=5 меньше потолка одного прогона (30 = Jev + DeepSeek)…"]` |
 | 22 | Автозапуск, проверка команд | `schtasks /query /tn RadarNoSuchTask`; `schtasks /create … /sc once …`; `/query`; `/delete` | отсутствующая задача → код 1; созданная → `/query` код 0; `/delete` код 0; `/sc onlogon` без прав администратора → код 1 («Отказано в доступе») — отражено в инструкции |
 | 23 | Тесты | `python -m unittest discover -s tests` | `Ran 504 tests`, `OK` |
+| 24 | Финальная сборка из коммита | `python tools/build_release.py` после `git commit` (`cc083aa`) | архив `release/PRE-RELEASE-0.5.2.zip` (204 файла, 1 388 050 байт), прежний сохранён как `release/PRE-RELEASE-0.5.2-before-ops.zip`; распакован в третий пустой каталог, запущен: `/api/health` → `ok`, планировщик `enabled: true` (08:00–22:00, 120 мин), `--top 3` и `--quality-report` (`итог: OK`) работают |
 
 Отдельно проверено, что `--top` не пишет в базу: тест сравнивает `st_mtime_ns` файла до и
 после вызова.

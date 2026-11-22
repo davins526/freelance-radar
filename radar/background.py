@@ -32,16 +32,30 @@ def setup(con):
     schedule.setup(con)
 
 
-def process_queue(store, jev_cap, deep_cap, max_seconds):
-    """Drain the job queue: new candidates first, then deep review, within caps."""
+def process_queue(store, jev_cap, deep_cap, max_seconds, *, job_budget=None):
+    """Drain the job queue: new candidates first, then deep review, within caps.
+
+    The returned summary describes what actually happened in this run — including the
+    jobs other workers finished and the ones the daily quota deferred — instead of only
+    the calls this loop made (QA D3). ``job_budget`` is what is left of the daily limit:
+    when it is zero, deferred work is not re-queued, because it would be refused again.
+    """
     from .pipeline import process_one
 
     started = time.monotonic()
+    deadline = started + max(0, max_seconds)
+    with store.connect() as con:
+        window = con.execute("SELECT datetime('now')").fetchone()[0]
     baseline = store.model_usage()['stages']
+    requeued = {'deferred': 0, 'queued': 0}
+    if job_budget is None or job_budget > 0:
+        # The previous run's quota-refused jobs are ordinary work again, not errors.
+        requeued = store.requeue_deferred()
     stop = 'queue_empty'
     interrupted = False
+    counts = {'completed': 0, 'deferred': 0, 'failed': 0, 'skipped': 0, 'retried': 0}
     for stage, cap in (('qualify', jev_cap), ('deep', deep_cap)):
-        while time.monotonic() - started < max_seconds:
+        while time.monotonic() < deadline:
             used = store.model_usage()['stages'].get(stage, {}).get('calls', 0) - \
                 baseline.get(stage, {}).get('calls', 0)
             if used >= cap:
@@ -51,21 +65,61 @@ def process_queue(store, jev_cap, deep_cap, max_seconds):
             if outcome is None:
                 stop = 'queue_empty'
                 break
-            if outcome.get('status') == 'retry_scheduled':
+            status = outcome.get('status')
+            if status == 'retry_scheduled':
+                counts['retried'] += 1
                 stop = 'provider_backoff'
+                interrupted = True
+                break
+            if status in counts:
+                counts[status] += 1
+            if status == 'deferred':
+                # The ledger is empty: every further job would be refused the same way.
+                stop = 'daily_limit'
                 interrupted = True
                 break
         if interrupted:
             break
-        if time.monotonic() - started >= max_seconds:
+        if time.monotonic() >= deadline:
             stop = 'time_budget'
             break
+    still_running = wait_for_running(store, deadline)
     final = store.model_usage()['stages']
 
     def delta(stage):
         return max(0, final.get(stage, {}).get('calls', 0) - baseline.get(stage, {}).get('calls', 0))
 
-    return {'stop': stop, 'jev_calls': delta('qualify'), 'deep_calls': delta('deep')}
+    window_report = store.run_window(window)
+    queue = {'processed': window_report['jobs'].get('completed', 0),
+             'deferred': window_report['jobs'].get('deferred', 0),
+             'failed': window_report['jobs'].get('failed', 0),
+             'skipped': window_report['jobs'].get('skipped', 0) + window_report['jobs'].get('skipped_stale', 0),
+             'tokens': window_report['tokens'],
+             'cost': window_report['cost'],
+             'errors': window_report['errors'],
+             'requeued': requeued['queued'],
+             'still_running': still_running,
+             'loop': counts}
+    if still_running:
+        stop = 'workers_running' if stop == 'queue_empty' else stop
+    return {'stop': stop, 'jev_calls': delta('qualify'), 'deep_calls': delta('deep'), 'queue': queue}
+
+
+def wait_for_running(store, deadline, pause=0.5):
+    """Wait (within the run's own budget) for jobs another worker is still executing.
+
+    The scheduler's summary used to be written while background workers were mid-flight,
+    so it reported zeros (QA D3). The queue is the source of truth: this returns how many
+    jobs were still running when the budget ended, so the summary can say so honestly.
+    """
+    while time.monotonic() < deadline:
+        with store.connect() as con:
+            running = con.execute("SELECT COUNT(*) FROM processing_jobs WHERE status='running'").fetchone()[0]
+        if not running:
+            return 0
+        time.sleep(min(pause, max(0, deadline - time.monotonic())))
+    with store.connect() as con:
+        return con.execute("SELECT COUNT(*) FROM processing_jobs WHERE status='running'").fetchone()[0]
 
 
 class Background:

@@ -149,8 +149,17 @@ def questions(lead: dict, limit: int = 2) -> list[str]:
     if not has_deadline:
         found.append('К какому сроку нужен результат?')
     if not configs(lead) and is_one_c(lead):
-        found.append('Уточните конфигурацию и версию платформы — от этого зависит объём доработки.')
-    found.extend(GENERIC_FALLBACK)
+        # Without the configuration the scope cannot be estimated at all: this question goes
+        # first, before budget and deadline niceties.
+        found.insert(0, 'Уточните конфигурацию и версию платформы — от этого зависит объём доработки.')
+    elif configs(lead):
+        # The configuration is already in the lead: asking «какая у вас конфигурация» is the
+        # template answer the QA flagged (H5). Only the version is genuinely unknown.
+        found.append('Какая версия платформы и релиз базы используются сейчас? '
+                     'Проверю совместимость доработки.')
+    found.append(GENERIC_FALLBACK[0])
+    if not configs(lead) and not is_one_c(lead):
+        found.append(GENERIC_FALLBACK[1])
     unique = []
     for question in found:
         if question not in unique:

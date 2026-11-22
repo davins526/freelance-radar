@@ -35,6 +35,56 @@ def selected(name):
     return tuple(dict.fromkeys(s.strip() for s in os.getenv(name, '').split(',') if s.strip()))
 
 
+def per_run_caps():
+    """Paid calls one scheduled run may spend: ``jev_cap`` plus ``deep_cap``."""
+    return (number('RADAR_SCHEDULE_JEV_CAP', 20, 0, 100),
+            number('RADAR_SCHEDULE_DEEP_CAP', 10, 0, 100))
+
+
+def daily_model_limit():
+    """``RADAR_DAILY_MODEL_CALLS``; the default follows the caps instead of being a guess.
+
+    The ledger counts every paid call of the day while one run may spend
+    ``jev_cap + deep_cap``. A default below one run (5 against 20 + 10) turned the rest of
+    the day into «дневной лимит исчерпан» and, before ``deferred`` existed, into failed
+    jobs (QA D1/D2). The default is two runs' worth, so a morning and an evening pass fit.
+    """
+    jev, deep = per_run_caps()
+    default = max(1, 2 * (jev + deep))
+    return number('RADAR_DAILY_MODEL_CALLS', default, 0, 1000)
+
+
+def estimate_cost(usage):
+    """Cost of one paid call: the provider's figure, else a rate-based estimate.
+
+    Providers often answer without ``cost``. Storing 0 for that would claim the call was
+    free (QA M3), so an unset rate pair means «нет данных» (``None``), not zero.
+    """
+    if not isinstance(usage, dict):
+        return None
+    cost = usage.get('cost')
+    if type(cost) in (int, float) and cost >= 0:
+        return round(float(cost), 6)
+    prompt = usage.get('prompt_tokens', usage.get('input_tokens'))
+    completion = usage.get('completion_tokens', usage.get('output_tokens'))
+    if type(prompt) is not int and type(completion) is not int:
+        return None
+
+    def rate(name):
+        try:
+            value = float(os.getenv(name, '').strip() or 'nan')
+        except ValueError:
+            return None
+        return value if value == value and value >= 0 else None
+
+    input_rate = rate('RADAR_COST_INPUT_PER_1K')
+    output_rate = rate('RADAR_COST_OUTPUT_PER_1K')
+    if input_rate is None and output_rate is None:
+        return None
+    return round((prompt or 0) / 1000 * (input_rate or 0) + (completion or 0) / 1000 * (output_rate or 0), 6)
+
+
+
 def cloud_allowed(lead):
     from .sources import telegram_lead
     return not lead['demo'] and not telegram_lead(lead) and lead['source'] in selected('RADAR_CLOUD_SOURCES')

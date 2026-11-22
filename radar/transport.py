@@ -35,6 +35,14 @@ class InvalidModelResponse(ProviderError):
     """A response was received but failed validation; distinct from an uncertain POST."""
 
 
+class QuotaExceeded(ProviderError):
+    """The daily paid-call limit refused this attempt.
+
+    Not a failure of the work: the same job succeeds tomorrow (or after the next budget
+    window), so the pipeline defers it instead of marking it ``failed`` (QA D2).
+    """
+
+
 def network_reason(error):
     return error.reason if isinstance(error, URLError) else error
 

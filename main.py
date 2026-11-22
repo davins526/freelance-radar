@@ -28,7 +28,7 @@ from radar.search import DEFAULT_FL_FILTERS, build_query, text_matcher
 from radar.storage import Store, WORK_MODES
 from radar.crm import STATUSES as CRM_STATUSES, version_key
 from radar.pipeline import process_batch, process_one
-from radar.settings import flag, cloud_allowed, number, database_path
+from radar.settings import flag, cloud_allowed, number, database_path, daily_model_limit, estimate_cost
 from radar.intake import describe as describe_intake
 from radar import background, consultant
 from radar import lifecycle
@@ -41,11 +41,58 @@ APP_NAME = 'Radar Project'
 VERSION = '0.5.2'
 
 
+ENV_ENCODINGS = ('utf-8-sig', 'utf-16', 'cp1251')
+ENV_HINT = ('Файл .env сохранён в неподдерживаемой кодировке. Пересохраните его в UTF-8 '
+            '(Блокнот: «Сохранить как» → кодировка UTF-8) и запустите приложение снова.')
+
+
+def decode_env(raw: bytes) -> str:
+    """Read .env in the encodings Windows editors actually produce.
+
+    Notepad writes UTF-16 with a BOM, some editors write cp1251, and a hand-edited file is
+    UTF-8. Reading the bytes as UTF-8 only (QA H1) turned every such file into a raw
+    ``UnicodeDecodeError`` traceback before the application could even print a message.
+    """
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        try:
+            return raw.decode('utf-16')
+        except UnicodeDecodeError as error:
+            raise ValueError(ENV_HINT) from error
+    for encoding in ENV_ENCODINGS:
+        try:
+            text = raw.decode(encoding)
+        except (UnicodeDecodeError, UnicodeError):
+            continue
+        # UTF-16 without a BOM decodes as UTF-8 into text full of NUL bytes: that is not a
+        # readable settings file, and keeping it would create keys nobody can see.
+        if '\x00' in text:
+            continue
+        return text
+    raise ValueError(ENV_HINT)
+
+
+def env_value(raw: str) -> str:
+    """One value from one ``KEY=value`` line, without inventing a file name from a typo.
+
+    An unclosed quote or an inline comment used to leak into the value: ``RADAR_DB_PATH``
+    with a stray quote created a database whose *name* was the rest of the line (QA M2).
+    """
+    value = raw.strip()
+    if value[:1] in ('"', "'"):
+        quote = value[0]
+        end = value.find(quote, 1)
+        if end < 0:
+            raise ValueError(f'В .env незакрытая кавычка: {value[:80]!r}. '
+                             'Закройте кавычку или уберите её.')
+        return value[1:end]
+    return re.split(r'\s+#', value, maxsplit=1)[0].strip()
+
+
 def load_env(path: Path):
     """Простой формат KEY=value без исполнения кода и дополнительных библиотек."""
     if not path.exists():
         return
-    for line in path.read_text(encoding='utf-8-sig').splitlines():
+    for line in decode_env(path.read_bytes()).splitlines():
         line = line.strip()
         if not line or line.startswith('#') or '=' not in line:
             continue
@@ -53,8 +100,7 @@ def load_env(path: Path):
         key = key.strip()
         if not re.fullmatch(r'[A-Z][A-Z0-9_]*', key):
             continue
-        value = value.strip().strip('"\'')
-        os.environ.setdefault(key, value)
+        os.environ.setdefault(key, env_value(value))
 
 
 class Slots:
@@ -113,23 +159,36 @@ def scan_budget():
 
 
 def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=None, quota=None,
-              budget=None):
+              budget=None, job_budget=None):
     if result is None:
         result = {'scanned': 0, 'added': 0, 'updated': 0, 'existing': 0}
     qualify = flag('RADAR_MVP_ENABLED')
     classify = not qualify and bool(cloud_configuration()[1])
     result.setdefault('skipped', 0)
     slots = SourceQuota(quota) if quota is not None else None
+    # A run may only queue as many paid stages as its remaining daily budget can pay for:
+    # creating jobs it will refuse is what turned 112 leads into permanent `failed` (QA D1).
+    job_slots = Slots(job_budget) if job_budget is not None else None
     def reserve():
         """Слот прогона: бюджет считает строки, которые прогон добавляет в базу."""
         return budget is None or budget.reserve()
     def save(lead, enqueue, queued=None, reserved=False, slot=None, deferred=None):
+        track = queued if queued is not None else ([] if job_slots is not None else None)
+        before = len(track) if track is not None else 0
+        if enqueue and job_slots is not None and not job_slots.reserve():
+            # The lead is stored (it is a real order) but not queued: the next run with a
+            # budget picks it up from the feed, and no doomed job is created.
+            enqueue = False
+            result['jobs_deferred'] = result.get('jobs_deferred', 0) + 1
         arguments = {'classify': classify, 'auto_pipeline': enqueue}
-        if queued is not None:
-            arguments['queued'] = queued
+        if track is not None:
+            arguments['queued'] = track
         _, outcome = store.upsert(lead, **arguments)
         result['scanned'] += 1
         result[outcome] += 1
+        if job_slots is not None and enqueue and track is not None and len(track) == before:
+            # The stage was already queued for this publication: the slot is not spent.
+            job_slots.release()
         if reserved and budget is not None and outcome != 'added':
             # Слот прогона занимает только новый лид: повтор уже известного не тратит бюджет.
             budget.release()
@@ -196,11 +255,14 @@ def search_sources(store, data, client_factory=None, *, on_progress=None):
     inputs = sources.search_inputs(data)
     selected = list(dict.fromkeys(selected))
     budget = scan_budget()
+    job_budget = data.get('job_budget')
+    if job_budget is not None and (type(job_budget) is not int or job_budget < 0):
+        job_budget = None
     results = {}
     partial = {source:{'scanned':0, 'added':0, 'updated':0, 'existing':0} for source in selected}
     def consume(source, leads):
         return save_scan(store, leads, data.get('auto_pipeline') is True, result=partial[source], on_progress=on_progress,
-                         quota=sources.scan_quota(source, inputs.limit), budget=budget)
+                         quota=sources.scan_quota(source, inputs.limit), budget=budget, job_budget=job_budget)
     for source, counts, error, delay in sources.collect_selected(selected, inputs, client_factory, consume):
         status = {'source': source}
         if error:
@@ -272,12 +334,14 @@ def runtime_warnings(store=None):
             warnings.append('RADAR_POLL_SOURCES пуст: плановый сбор выключен.')
         # The daily ledger cap is checked before every paid call, so a cap below one run's
         # ceiling silently turns the rest of the day's runs into «дневной лимит исчерпан».
+        # The default now follows the caps (QA D1); an explicit lower value is honoured but
+        # named, and the run itself trims its caps to what is left of the limit.
         per_run = number('RADAR_SCHEDULE_JEV_CAP', 20, 0, 100) + number('RADAR_SCHEDULE_DEEP_CAP', 10, 0, 100)
-        daily = number('RADAR_DAILY_MODEL_CALLS', 30, 0, 1000)
+        daily = daily_model_limit()
         if per_run and daily < per_run:
             warnings.append(f'RADAR_DAILY_MODEL_CALLS={daily} меньше потолка одного прогона '
-                            f'({per_run} = Jev + DeepSeek): после {daily} платных вызовов за день '
-                            f'остальные задания встанут с ошибкой «дневной лимит исчерпан».')
+                            f'({per_run} = Jev + DeepSeek): прогон обрежет потолки до остатка '
+                            f'лимита, а не создаст задания, которые не сможет выполнить.')
         if store is not None and store.count() == 0:
             warnings.append('База пуста: выполните поиск по площадкам, включите RADAR_POLL_SOURCES '
                             'или добавьте объявление вручную.')
@@ -335,10 +399,20 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             if path == '/api/health':
                 return self.respond({'ok': True, 'version': VERSION})
             if path == '/api/v1/runtime':
-                from radar.settings import selected
+                from radar.settings import selected, per_run_caps
                 from radar import quality
+                limit = daily_model_limit()
+                used_today = store.model_calls_today()
+                jev_cap, deep_cap = per_run_caps()
                 return self.respond({'mvp':flag('RADAR_MVP_ENABLED'), 'async_search':runtime is not None and flag('RADAR_MVP_ENABLED'),
                                      'db_path': str(store.path), 'cloud_sources': list(selected('RADAR_CLOUD_SOURCES')),
+                                     # The ledger and the run ceiling in one place: a limit
+                                     # below the caps is named here and the run trims them (D1).
+                                     'budget': {'daily_limit': limit, 'used_today': used_today,
+                                                'remaining': max(0, limit - used_today),
+                                                'jev_cap': jev_cap, 'deep_cap': deep_cap,
+                                                'caps_fit': limit >= jev_cap + deep_cap},
+                                     'queue': store.deferred_summary(),
                                      'warnings': runtime_warnings(store),
                                      'quality': quality.summary(store)})
             if path == '/api/v1/quality':
@@ -453,7 +527,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 # applied while the list stayed unfiltered.
                 if reason and route != 'archive':
                     return self.respond({'error':'Параметр reason применим только с route=archive'},400)
-                if task_type not in (*TASK_TYPES, 'all', 'pending'):
+                if task_type not in (*TASK_TYPES, 'all', 'pending', 'untyped'):
                     return self.respond({'error':'Неизвестный тип задачи'},400)
                 status_filter = q.get('status', ['all'])[0]
                 # An unknown status used to be ignored and returned the whole feed.
@@ -672,12 +746,33 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                             raise ValueError('Некорректное сообщение чата')
                         messages.append({'role': 'assistant' if index % 2 else 'user', 'content':content.strip()})
                     messages[-1]['content'] = json.dumps({'question':history[-1],'radar_data':json.loads(context)},ensure_ascii=False)
-                    ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment('consult')
                     usage = {}
+                    # A chat answer is a paid call like any other: it is written to the
+                    # ledger, counted against RADAR_DAILY_MODEL_CALLS and refused when the
+                    # limit is spent (QA H2 — four calls went around the budget). The ledger
+                    # row is reserved *before* the client exists: a refusal must not build a
+                    # paid client or reach the provider at all.
+                    try:
+                        model = str(configured_model('consult') or 'chat')
+                    except Exception:  # noqa: BLE001 - a model name is diagnostics, not work
+                        model = 'chat'
+                    call_id = store.reserve_model_call('chat', model=model)
+                    if call_id is None:
+                        return self.respond({
+                            'answer': f'Дневной лимит платных вызовов исчерпан '
+                                      f'({daily_model_limit()} за сутки). Выборка из '
+                                      f'{selection["count"]} лидов не потеряна — повторите '
+                                      f'после полуночи или поднимите RADAR_DAILY_MODEL_CALLS.',
+                            'recommendations': [], 'notice': 'daily_limit',
+                            'selection': selection, 'usage': usage}, 429)
+                    ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment('consult')
+                    started = time.monotonic()
                     try:
                         response = ai.chat(messages, max_tokens=2400, temperature=0.3,
                                            metadata=usage)
                     except (AIError, ProviderError) as error:
+                        store.finish_model_call(call_id, status='error', error=str(error),
+                                                duration_ms=round((time.monotonic() - started) * 1000))
                         # A provider failure is its own message, not an empty answer and not a
                         # silent «ничего не нашлось».
                         return self.respond({
@@ -685,6 +780,8 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                                       f'{selection["count"]} лидов не потеряна — повторите запрос.',
                             'recommendations': [], 'notice': 'provider_error',
                             'selection': selection, 'usage': usage})
+                    store.finish_model_call(call_id, status='ok', result={'usage': usage},
+                                            duration_ms=round((time.monotonic() - started) * 1000))
                     try:
                         reply = json.loads(re.sub(r'^\s*```(?:json)?\s*|\s*```\s*$', '', response, flags=re.I))
                     except ValueError:
@@ -965,7 +1062,12 @@ def main():
     parser.add_argument('--dry-run', action='store_true',
                         help='С --lifecycle-once: только показать, что было бы сделано, ничего не меняя')
     args = parser.parse_args()
-    load_env(ROOT / '.env')
+    try:
+        load_env(ROOT / '.env')
+    except ValueError as error:
+        # A settings file that cannot be read is a configuration problem, not a crash:
+        # the operator gets one sentence and the way out instead of a traceback (QA H1/M2).
+        parser.exit(2, f'{error}\n')
     if args.top is not None:
         # Read-only: the morning look must not migrate, rescore or lock the working base.
         from radar.preview import ReadOnlyStore
@@ -1104,6 +1206,12 @@ def main():
     def worker():
         while not stop_worker.is_set():
             try:
+                # The queue worker spends the same daily ledger as the scheduler. When it is
+                # empty, claiming a paid stage would only defer it job by job (QA D2): the
+                # queue stays as it is until the next budget window.
+                if store.model_calls_today() >= daily_model_limit():
+                    stop_worker.wait(number('RADAR_DEFERRED_WAIT_SECONDS', 300, 30, 3600))
+                    continue
                 outcome=process_one(store)
                 if outcome is None:
                     stop_worker.wait(2.5)

@@ -26,8 +26,9 @@
   const $ = id => document.getElementById(id);
   const modeButtons = [...$('work-mode').querySelectorAll('[data-mode]')];
   let modeCounts = null;
+  const modeNames = {dev:'Разработка', cons:'Консультации', untyped:'Без типа'};
   function modeTitle(button) {
-    const name = button.dataset.mode === 'dev' ? 'Разработка' : 'Консультации';
+    const name = modeNames[button.dataset.mode] || button.dataset.mode;
     const total = modeCounts?.[button.dataset.mode];
     const rule = modeCounts?.preliminary?.[button.dataset.mode] ?? 0;
     const active = button.dataset.mode === state.mode;
@@ -35,9 +36,11 @@
       return `${name}: ${total}${rule ? `, из них ${rule} определено по тексту без ИИ` : ''}` +
         (active ? ' · нажмите, чтобы сбросить режим' : '');
     }
+    const hint = {dev:'Показать только задачи на разработку', cons:'Показать только консультации',
+                  untyped:'Показать лиды без определённого типа работы'};
     return active
       ? `Сбросить режим ${button.dataset.mode.toUpperCase()}`
-      : (button.dataset.mode === 'dev' ? 'Показать только задачи на разработку' : 'Показать только консультации');
+      : (hint[button.dataset.mode] || button.dataset.mode);
   }
   function syncMode() {
     for (const button of modeButtons) {
@@ -53,7 +56,7 @@
     try {localStorage.setItem(modeKey, state.mode);} catch {}
     if (state.tab === 'chat') selectTab('all'); else refresh();
     toast(state.mode === 'all' ? 'Показаны все задачи'
-      : `Режим ${button.dataset.mode.toUpperCase()} · ${button.dataset.mode === 'dev' ? 'разработка' : 'консультации'}`);
+      : `Режим ${button.dataset.mode.toUpperCase()} · ${(modeNames[button.dataset.mode] || '').toLowerCase()}`);
   });
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtDate = value => (value && /^\d{4}-\d{2}-\d{2}/.test(value)) ? value.slice(8,10)+'.'+value.slice(5,7)+'.'+value.slice(0,4) : 'без даты';
@@ -65,8 +68,8 @@
   const taskTypes = {development:'Разработка',consultation:'Консультация',other:'Другая задача',unclear:'Нужно уточнить'};
   let classifiedCount;
   let pipelineRevision;
-  const pipelineStatuses = {unprocessed:'Не запущено',queued:'В очереди',processing:'Выполняется',ready:'Готово',review:'Нужна проверка',rejected:'Отклонён квалификацией',failed:'Ошибка — этап можно повторить в очереди'};
-  const jobStatuses = {queued:'В очереди',running:'Выполняется',completed:'Готово',failed:'Ошибка',skipped:'Пропущено по настройке',skipped_stale:'Пропущен: объявление обновилось'};
+  const pipelineStatuses = {unprocessed:'Не запущено',queued:'В очереди',processing:'Выполняется',ready:'Готово',review:'Нужна проверка',rejected:'Отклонён квалификацией',deferred:'Отложено до следующего прогона (дневной лимит)',failed:'Ошибка — этап можно повторить в очереди'};
+  const jobStatuses = {queued:'В очереди',running:'Выполняется',completed:'Готово',deferred:'Отложено до следующего прогона (лимит)',failed:'Ошибка',skipped:'Пропущено по настройке',skipped_stale:'Пропущен: объявление обновилось'};
   const badge = cfg => `<span class="chip ${cfg === 'РКБ / ЖКХ' ? 'chip-jkh' : cfg === 'БП' ? 'chip-bp' : ''}">${escapeHtml(cfg)}</span>`;
   let toastTimer;
   let refreshId = 0;
@@ -198,19 +201,24 @@
       $('stat-projects').textContent=counts.projects;
       // The tab counter is the size of the base, not of the current filter: otherwise the
       // archive tab would claim «Все лиды 96» while the base holds 337.
-      $('nav-total').textContent=stats.total;
+      // The tab lists the feed, so its counter is the feed size; the whole base stays in
+      // the title, and the archive keeps its own tab (QA M4).
+      $('nav-total').textContent=stats.feed ?? stats.total;
+      $('nav-total').title=`В базе ${stats.total}, в ленте ${stats.feed ?? '—'}`;
       $('nav-promising').textContent=counts.promising;
       $('nav-archive').textContent=stats.archived ?? '—';
       modeCounts = counts.modes
-        ? {dev: counts.modes.dev ?? 0, cons: counts.modes.cons ?? 0,
+        ? {dev: counts.modes.dev ?? 0, cons: counts.modes.cons ?? 0, untyped: counts.untyped ?? 0,
            preliminary: counts.modes_preliminary || {}}
         : null;
+      // `modes` carries DEV/CONS; untyped rows are counted next to it (QA M1).
       for (const mode of ['dev','cons']) $('count-'+mode).textContent = counts.modes?.[mode] ?? '—';
+      $('count-untyped').textContent = counts.untyped ?? '—';
       syncMode();
       $('queue-count').textContent=`Очередь: ${stats.queued_jobs ?? 0}`;
       const ttfr = stats.outreach?.ttfr_top10;
       const ttfrNote = ttfr?.samples ? ` · TTFR топ-10: ${Number(ttfr.median_hours).toLocaleString('ru-RU')} ч` : '';
-      $('commercial-stats').textContent = runtime.mvp ? `Уникальные: ${stats.unique_leads} · REVIEW: ${stats.decisions?.REVIEW || 0} · REJECT: ${stats.decisions?.REJECT || 0} · Досье: ${stats.dossiers} · Заказы за 7 дней: ${stats.outcomes?.events?.won?.leads || 0}${ttfrNote}` : '';
+      $('commercial-stats').textContent = runtime.mvp ? `Уникальные: ${stats.unique_leads} · REVIEW: ${stats.decisions?.REVIEW || 0} · REJECT: ${stats.decisions?.REJECT || 0} · Досье: ${stats.dossiers} · Выиграно за 7 дней: ${stats.outcomes?.events?.won?.leads || 0}${ttfrNote}` : '';
       $('results-count').textContent=`(${counts.matched ?? state.items.length})`;
       $('demo-indicator').textContent=stats.demo ? `${stats.demo} демонстрационных объявлений — не реальные заказы` : '';
       const rows = leads.items.map(rowHtml).join('');
@@ -559,7 +567,7 @@
             if (!status) {status=document.createElement('small');step.append(status)}
             status.textContent=label;
           }
-          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен',outreach_marked:'Отклик отмечен вручную',rank_outcome:'Исход для ранжирования',rank_top10_shown:'Показан в топ-10 ленты',gate_override_restored:'Возвращён в ленту вручную',gate_override_removed:'Убран из ленты вручную — снова в аудите',link_checked:'Проверка ссылки',closed:'Площадка сообщила о закрытии',unavailable:'Источник недоступен (не закрытие)',archived:'Убран в архив',restored:'Возвращён из архива',keep_active_set:'Закреплён в ленте',keep_active_cleared:'Закрепление снято',seen_after_archive:'Замечен в сборе, остался в архиве',fingerprint_matched:'Совпадение с удалённой записью'};
+          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_deferred:'Этап отложен до следующего прогона (дневной лимит)',job_requeued:'Отложенный этап возвращён в очередь',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен',outreach_marked:'Отклик отмечен вручную',rank_outcome:'Исход для ранжирования',rank_top10_shown:'Показан в топ-10 ленты',gate_override_restored:'Возвращён в ленту вручную',gate_override_removed:'Убран из ленты вручную — снова в аудите',link_checked:'Проверка ссылки',closed:'Площадка сообщила о закрытии',unavailable:'Источник недоступен (не закрытие)',archived:'Убран в архив',restored:'Возвращён из архива',keep_active_set:'Закреплён в ленте',keep_active_cleared:'Закрепление снято',seen_after_archive:'Замечен в сборе, остался в архиве',fingerprint_matched:'Совпадение с удалённой записью'};
           historyList.innerHTML=results.items.length?results.items.map(e=>`<div class="history-item"><div class="history-title">${escapeHtml(names[e.type]||e.type)}</div><div class="history-meta">${escapeHtml(e.created_at)} · ${escapeHtml(e.actor)}</div><div class="history-details">${escapeHtml(e.details?.note||e.details?.error|| (e.details?.stage ? 'Этап: '+e.details.stage : '') || (e.details?.gate_label ? 'Причина отбора: '+e.details.gate_label : '') || (e.details?.reason_label ? 'Причина: '+e.details.reason_label : '') || (e.details?.reason ? 'Причина: '+e.details.reason : '') || (e.details?.result ? 'Результат: '+e.details.result : ''))}</div></div>`).join(''):'<p class="crm-muted">История пока пустая.</p>';
         }catch(e){historyList.textContent='Не удалось загрузить историю';}
       }
@@ -1228,6 +1236,7 @@
   };
   function schedulerStats(summary) {
     if (!summary) return '';
+    const queue = summary.queue || {};
     const parts = [
       `новых ${summary.added ?? 0}`,
       `Jev ${summary.jev_calls ?? 0}`,
@@ -1236,8 +1245,16 @@
       `ошибок ${summary.errors_count ?? 0}`,
       `токенов ${summary.tokens ?? 0}`
     ];
-    // Cost is shown only when the provider reported a reliable value.
+    // Queue results are reported even when another worker did the work: a summary that
+    // says «0 ошибок» next to failed jobs is worse than no summary (QA D3).
+    if (queue.processed != null || queue.failed != null) {
+      parts.push(`обработано ${queue.processed ?? 0}`, `отложено ${queue.deferred ?? 0}`,
+                 `упало ${queue.failed ?? 0}`);
+    }
+    if (queue.still_running) parts.push(`в работе ${queue.still_running}`);
+    // Cost is shown only when a measurement exists: «нет данных» instead of a fake zero (M3).
     if (summary.cost != null) parts.push(`${summary.cost} ₽`);
+    else parts.push('стоимость: нет данных');
     if (summary.stop) parts.push(`остановка: ${summary.stop}`);
     return `Последний прогон · ${parts.join(' · ')}`;
   }

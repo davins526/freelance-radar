@@ -1,6 +1,7 @@
 """Durable hourly scheduler with a working-hours window and single-flight runs."""
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .settings import flag, number, selected
+from .settings import daily_model_limit, flag, number, selected
 
 DEFAULT_START = '08:00'
 DEFAULT_END = '23:00'
@@ -235,21 +236,35 @@ class Scheduler:
         started = datetime.now(timezone.utc)
         before_usage = self.store.model_usage()
         before_stats = self.store.stats()
+        # What is left of the daily paid-call limit decides this run's caps. A limit below
+        # the configured caps used to create jobs the run could never pay for (QA D1): the
+        # caps are trimmed to the remainder, and the scan only queues what fits.
+        daily = daily_model_limit()
+        spent = self.store.model_calls_today()
+        remaining = max(0, daily - spent)
+        jev_cap = min(config.jev_cap, remaining)
+        deep_cap = min(config.deep_cap, max(0, remaining - jev_cap))
         sources = [value for value in selected('RADAR_POLL_SOURCES')]
         summary = {'sources': [], 'errors': [], 'stop': 'empty',
                    'jev_calls': 0, 'deep_calls': 0, 'dossiers': 0, 'added': 0,
-                   'tokens': 0, 'errors_count': 0}
+                   'tokens': 0, 'errors_count': 0,
+                   'budget': {'daily_limit': daily, 'spent_today': spent, 'remaining': remaining,
+                              'jev_cap': jev_cap, 'deep_cap': deep_cap,
+                              'caps_truncated': (jev_cap, deep_cap) != (config.jev_cap, config.deep_cap)}}
         try:
             if sources:
                 request = {'sources': sources, 'limit': config.limit, 'auto_pipeline': True,
+                           'job_budget': remaining,
                            'filters': {'required': os.getenv('RADAR_POLL_REQUIRED') or '1С',
                                        'exclude': os.getenv('RADAR_POLL_EXCLUDE', '')}}
                 collection = self.scan(self.store, request)
                 summary['sources'] = collection['items']
                 summary['errors'] = [item['source'] for item in collection['items'] if item.get('error')]
-            processed = self.process(self.store, config.jev_cap, config.deep_cap, config.max_seconds)
+            processed = self._process(jev_cap, deep_cap, config.max_seconds, remaining)
             if isinstance(processed, dict):
-                summary.update(processed)
+                summary.update({key: value for key, value in processed.items() if key != 'queue'})
+                if isinstance(processed.get('queue'), dict):
+                    summary['queue'] = processed['queue']
             if flag('RADAR_LIFECYCLE_ENABLED', True):
                 # The daily part of the cycle: verify links, archive what is closed or older
                 # than the policy, and (only when explicitly enabled) purge. It runs after the
@@ -270,12 +285,25 @@ class Scheduler:
         def delta(before, after, key):
             return max(0, int(after.get(key, 0)) - int(before.get(key, 0)))
 
+        queue = summary.get('queue')
+        if not isinstance(queue, dict):
+            queue = {}
+        failed_jobs = int(queue.get('failed', 0))
         summary.update({
             'duration_s': round((datetime.now(timezone.utc) - started).total_seconds(), 1),
             'added': delta(before_stats, after_stats, 'total'),
             'dossiers': delta(before_stats, after_stats, 'dossiers'),
-            'tokens': delta(before_usage, after_usage, 'tokens'),
-            'errors_count': delta(before_usage, after_usage, 'errors'),
+            # Tokens and cost come from the ledger of the window, so work done by another
+            # worker is counted too (QA D3).
+            'tokens': queue.get('tokens', delta(before_usage, after_usage, 'tokens')),
+            'cost': queue.get('cost'),
+            # A failed job is an error even when no paid call was made: the old counter only
+            # saw model_calls and reported 0 errors next to 111 failed jobs (QA D3).
+            'errors_count': max(delta(before_usage, after_usage, 'errors'),
+                                int(queue.get('errors', 0)), failed_jobs),
+            'jobs_processed': int(queue.get('processed', 0)),
+            'jobs_deferred': int(queue.get('deferred', 0)),
+            'jobs_failed': failed_jobs,
         })
         with self.store.connect() as con:
             con.execute("UPDATE schedule_runs SET status=?,finished_at=CURRENT_TIMESTAMP,summary=? WHERE id=?",
@@ -284,3 +312,18 @@ class Scheduler:
         with self._lock:
             self._thread = None
         return summary
+
+    def _process(self, jev_cap, deep_cap, max_seconds, remaining):
+        """Call the queue processor, passing the remaining daily budget when it accepts one.
+
+        The test doubles used by the acceptance suite take four positional arguments; a
+        processor that supports ``job_budget`` gets it, so deferred work is not re-queued
+        when the ledger is already empty.
+        """
+        try:
+            supports = 'job_budget' in inspect.signature(self.process).parameters
+        except (TypeError, ValueError):
+            supports = False
+        if supports:
+            return self.process(self.store, jev_cap, deep_cap, max_seconds, job_budget=remaining)
+        return self.process(self.store, jev_cap, deep_cap, max_seconds)

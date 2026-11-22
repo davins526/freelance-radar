@@ -9,8 +9,8 @@ from radar.hh import HHClient, HHError
 from radar import crm
 from radar.sources import telegram_lead
 from radar import qualification as jev, dossier, classification, validation
-from radar.settings import cloud_allowed, flag
-from radar.transport import InvalidModelResponse, ProviderError
+from radar.settings import cloud_allowed, flag, daily_model_limit
+from radar.transport import InvalidModelResponse, ProviderError, QuotaExceeded
 
 # A configuration stub is not a qualification: the stage is recorded as `skipped`.
 SKIPPED_REASON = 'Jev выключен или источник не разрешён для облачного анализа'
@@ -26,7 +26,9 @@ def cached(store, lead, stage, model, version, state, call):
         raise ProviderError('Провайдер на паузе после отказа', delay=delay, transient=True)
     call_id = store.reserve_model_call(stage, lead_id=lead.get('id'), model=model)
     if call_id is None:
-        raise ProviderError('Дневной лимит фоновых вызовов модели исчерпан')
+        # A quota refusal is deferred, not failed: the same job runs on the next budget (D2).
+        raise QuotaExceeded(f'Дневной лимит фоновых вызовов модели исчерпан '
+                            f'({daily_model_limit()} за сутки): этап отложен до следующего прогона')
     started = time.monotonic()
     try:
         result = call()
@@ -228,6 +230,10 @@ def process_one(store, ai_factory=None, hh_factory=None, jev_factory=None, prior
             raise ValueError('Неизвестный этап')
         outcome['status']=store.finish_job(job,True,result=result,
                                            skipped=bool(isinstance(result, dict) and result.get('skipped')))
+    except QuotaExceeded as exc:
+        # The ledger refused the call: keep the work for the next run, do not call it an error.
+        outcome['status']=store.finish_job(job,False,str(exc),deferred=True)
+        outcome['deferred']=True
     except Exception as exc:
         delay = None
         if isinstance(exc, InvalidModelResponse) and job['attempts'] == 1:

@@ -12,7 +12,7 @@ from radar import crm, dedup, background, lifecycle
 from radar import reply as reply_engine
 from radar.search import PROJECT_FORMAT, SMALL_PROJECT
 from radar.sources import URL_MIRROR_SOURCES, canonical_link, telegram_lead
-from radar.settings import flag, number, cloud_allowed
+from radar.settings import flag, number, cloud_allowed, daily_model_limit, estimate_cost
 from radar.ai import cloud_configuration
 from radar.dossier import commercial
 from radar import taskkind
@@ -36,7 +36,10 @@ RANK_COLUMNS = {'rank_score': 'REAL', 'rank_gate': "TEXT NOT NULL DEFAULT ''",
                 'rank_explanation': "TEXT NOT NULL DEFAULT ''",
                 'rank_version': "TEXT NOT NULL DEFAULT ''",
                 'rank_factors': "TEXT NOT NULL DEFAULT '[]'",
-                'ranked_at': "TEXT NOT NULL DEFAULT ''"}
+                'ranked_at': "TEXT NOT NULL DEFAULT ''",
+                # «Успеть сейчас»: a deadline inside a day with few proposals. Kept apart from
+                # the score so it is a visible priority layer, not a hidden weight (QA H4).
+                'rank_urgent': 'INTEGER NOT NULL DEFAULT 0'}
 # A human decision about one lead, kept apart from the ranking columns on purpose:
 # `rescore` rewrites every rank_* field on each pass, so a decision stored there would be
 # lost on the next recalculation. `rank_gate` keeps the reason forever, the override only
@@ -141,6 +144,9 @@ class Store:
                 kind TEXT NOT NULL, rub_minor INTEGER, minutes INTEGER, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )''')
             self._setup_ranking(con)
+            # QA D2: jobs that only the old daily-limit refusal marked `failed` go back to
+            # the queue (as `deferred`) on the next open; real failures keep their status.
+            self.migrate_quota_failures(con)
 
     # ------------------------------------------------------------------
     # Explainable ranking: schema, scoring, exposure and outcome trail
@@ -190,10 +196,10 @@ class Store:
         for row in rows:
             evaluation = scoring.evaluate(row, now=now, current=current)
             con.execute('''UPDATE leads SET rank_score=?,rank_gate=?,rank_explanation=?,
-                           rank_version=?,rank_factors=?,ranked_at=? WHERE id=?''',
+                           rank_version=?,rank_factors=?,ranked_at=?,rank_urgent=? WHERE id=?''',
                         (evaluation['score'], evaluation['gate'], evaluation['explanation'],
                          label, json.dumps(evaluation['factors'], ensure_ascii=False),
-                         stamp, row['id']))
+                         stamp, 1 if evaluation.get('urgent') else 0, row['id']))
         return len(rows)
 
     @staticmethod
@@ -634,11 +640,19 @@ class Store:
             args.append(config)
         if task_type != 'all':
             # `pending` means "no model verdict yet", so the local rule is excluded there.
-            conditions.append(f"({MODEL_TASK_KIND}) IN ('','unclear')" if task_type == 'pending'
-                              else f"({TASK_KIND})=?")
-            if task_type != 'pending':
+            # `untyped` is the opposite corner: neither a model verdict nor a rule signal —
+            # the lead is in the feed, and the list must be able to show exactly those rows
+            # instead of leaving 27 of them out of every counter (QA M1).
+            if task_type == 'pending':
+                conditions.append(f"({MODEL_TASK_KIND}) IN ('','unclear')")
+            elif task_type == 'untyped':
+                conditions.append(f"({TASK_KIND})=''")
+            else:
+                conditions.append(f"({TASK_KIND})=?")
                 args.append(task_type)
-        if work_mode != 'all':
+        if work_mode == 'untyped':
+            conditions.append(f"({TASK_KIND})=''")
+        elif work_mode != 'all':
             conditions.append(f'({TASK_KIND})=?'); args.append(WORK_MODES[work_mode])
         if only_fav:
             conditions.append('favorite=1')
@@ -698,17 +712,22 @@ class Store:
                 COALESCE(SUM(project_type=?),0) projects, COALESCE(SUM(demo=1),0) demo
                 FROM leads{summary_where}''', (PROJECT_FORMAT, *summary_args)).fetchone()
         counts = {name: modes.get(kind, 0) for name, kind in WORK_MODES.items()}
+        # Rows with neither a verdict nor a rule signal are a real bucket, not a gap: the
+        # operator must be able to open them and see why they are untyped (QA M1). It is
+        # reported next to `modes`, not inside it: `modes` is the DEV/CONS contract.
         return {**dict(row), 'modes': counts,
                 'modes_preliminary': {name: preliminary.get(kind, 0) for name, kind in WORK_MODES.items()},
-                'matched': counts[work_mode] if work_mode != 'all' else sum(modes.values())}
+                'untyped': modes.get('', 0), 'untyped_preliminary': preliminary.get('', 0),
+                'matched': counts.get(work_mode, modes.get('', 0)) if work_mode != 'all' else sum(modes.values())}
 
     def list(self, search='', status='all', config='all', sort='score', only_fav=False, *, limit=500, offset=0, **filters):
         where, args = self._lead_filter(search, status, config, only_fav, **filters)
         published = "julianday(CASE WHEN substr(published_at,-5,1) IN ('+','-') THEN substr(published_at,1,length(published_at)-2)||':'||substr(published_at,-2) ELSE published_at END)"
-        # Deterministic feed order: gate, explainable score, then freshness, then budget.
-        # The previous heuristic `score` remains the fallback for rows scored by an older
-        # database that has not been rescored yet.
+        # Deterministic feed order: gate, «Успеть сейчас», explainable score, then freshness,
+        # then budget. The previous heuristic `score` remains the fallback for rows scored by
+        # an older database that has not been rescored yet.
         ranked = (f"CASE WHEN {FEED_MEMBER} THEN 0 ELSE 1 END,"
+                  f"COALESCE(rank_urgent,0) DESC,"
                   f"COALESCE(rank_score,score) DESC,{published} DESC,"
                   f"COALESCE(salary_to,salary_from,0) DESC,COALESCE(commercial_rank,-1) DESC,id DESC")
         order = {'score': ranked, 'newest': f'{published} DESC,id DESC',
@@ -1198,7 +1217,7 @@ class Store:
         """Re-queue every lead whose latest qualify job was skipped by configuration.
 
         Used after `RADAR_CLOUD_SOURCES`/`RADAR_JEV_ENABLED` change, so the operator does not
-        have to open 41 cards one by one or edit the database.
+        have to open 41 cards one by one or edit the database by hand.
         """
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
@@ -1211,9 +1230,112 @@ class Store:
                     queued += 1
             return {'skipped': len(rows), 'queued': queued}
 
+    # ------------------------------------------------------------------
+    # Deferred work: the daily quota refused a paid stage, nothing failed
+    # ------------------------------------------------------------------
+    QUOTA_ERROR_MARKERS = ('дневной лимит', 'daily limit', 'дневн', 'квота')
+
+    @classmethod
+    def is_quota_error(cls, error):
+        """True when a stored job error is the daily ledger, not a real failure."""
+        text = str(error or '').casefold()
+        return bool(text) and any(marker in text for marker in cls.QUOTA_ERROR_MARKERS)
+
+    def requeue_deferred(self):
+        """Return quota-deferred jobs to the queue for the next run.
+
+        Called at the start of a run that still has budget. Nothing else moves them: a
+        deferred job is not an error and needs no operator action (QA D2).
+        """
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            rows = con.execute("SELECT id,lead_id,stage,version_key FROM processing_jobs "
+                               "WHERE status='deferred' ORDER BY id").fetchall()
+            queued = 0
+            for row in rows:
+                lead = con.execute('SELECT * FROM leads WHERE id=?', (row['lead_id'],)).fetchone()
+                if not lead or not crm.matches_version(row['version_key'], dict(lead)):
+                    # The publication changed while the job waited: its work is obsolete.
+                    con.execute("UPDATE processing_jobs SET status='skipped_stale',"
+                                "finished_at=CURRENT_TIMESTAMP WHERE id=?", (row['id'],))
+                    continue
+                con.execute('''UPDATE processing_jobs SET status='queued',attempts=0,error='',
+                    started_at=NULL,finished_at=NULL,available_at=NULL WHERE id=?''', (row['id'],))
+                if row['stage'] != 'classify':
+                    con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?", (row['lead_id'],))
+                crm.add_event(con, row['lead_id'], 'job_requeued',
+                              {'job_id': int(row['id']), 'stage': row['stage'], 'reason': 'deferred'})
+                queued += 1
+            return {'deferred': len(rows), 'queued': queued}
+
+    def migrate_quota_failures(self, con=None):
+        """Repair jobs that the old build marked ``failed`` only because of the daily limit.
+
+        Before ``deferred`` existed a quota refusal ended as ``failed``, and
+        ``queue_pipeline`` never re-queued those rows, so 112 leads stayed out of the queue
+        for good (QA D2). The error text is the only honest discriminator: a real failure
+        (network, garbage answer) keeps its ``failed`` status and is reported separately.
+        Idempotent: a second open finds nothing to change.
+        """
+        if con is None:
+            with self.connect() as own:
+                own.execute('BEGIN IMMEDIATE')
+                return self._migrate_quota_failures(own)
+        return self._migrate_quota_failures(con)
+
+    def _migrate_quota_failures(self, con):
+        rows = con.execute("SELECT id,lead_id,stage,error FROM processing_jobs "
+                           "WHERE status='failed'").fetchall()
+        moved = []
+        for row in rows:
+            if not self.is_quota_error(row['error']):
+                continue
+            con.execute("UPDATE processing_jobs SET status='deferred' WHERE id=?", (row['id'],))
+            moved.append(dict(row))
+        for row in moved:
+            con.execute('''UPDATE leads SET pipeline_state='deferred'
+                WHERE id=? AND pipeline_state='failed' ''', (row['lead_id'],))
+            crm.add_event(con, row['lead_id'], 'job_deferred',
+                          {'job_id': int(row['id']), 'stage': row['stage'],
+                           'error': (row['error'] or '')[:200], 'migrated': True})
+        # A lead whose newest job is now deferred must not keep claiming a failure.
+        repaired = con.execute('''UPDATE leads SET pipeline_state='deferred'
+            WHERE pipeline_state='failed' AND EXISTS (
+                SELECT 1 FROM processing_jobs j WHERE j.lead_id=leads.id
+                AND j.status='deferred' AND j.id=(SELECT MAX(k.id) FROM processing_jobs k
+                    WHERE k.lead_id=leads.id))''').rowcount
+        return {'jobs': len(moved), 'leads': repaired}
+
+    def deferred_summary(self):
+        """How much work waits for the next budget window (QA D2)."""
+        with self.connect() as con:
+            jobs = con.execute("SELECT COUNT(*) FROM processing_jobs WHERE status='deferred'").fetchone()[0]
+            leads = con.execute("SELECT COUNT(*) FROM leads WHERE pipeline_state='deferred'").fetchone()[0]
+        return {'jobs': jobs, 'leads': leads}
+
     def jobs(self,limit=50):
         with self.connect() as con:
             return [dict(r) for r in con.execute('SELECT * FROM processing_jobs ORDER BY id DESC LIMIT ?',(limit,))]
+
+    def run_window(self, since):
+        """Queue and ledger results recorded since a run started (QA D3).
+
+        ``since`` is SQLite's own ``datetime('now')`` at the start of the run, so the
+        comparison uses the same clock as ``finished_at``/``called_at``. Jobs finished by
+        another worker count here even though the run's own loop never saw them.
+        """
+        with self.connect() as con:
+            jobs = {row['status']: row['n'] for row in con.execute(
+                'SELECT status,COUNT(*) n FROM processing_jobs WHERE finished_at>=? GROUP BY status',
+                (since,))}
+            calls = con.execute('''SELECT COUNT(*) calls,COALESCE(SUM(total_tokens),0) tokens,
+                SUM(cost) cost,COALESCE(SUM(status='error'),0) errors
+                FROM model_calls WHERE called_at>=?''', (since,)).fetchone()
+            running = con.execute("SELECT COUNT(*) FROM processing_jobs WHERE status='running'").fetchone()[0]
+            deferred = con.execute("SELECT COUNT(*) FROM processing_jobs WHERE status='deferred'").fetchone()[0]
+        return {'jobs': jobs, 'calls': calls['calls'], 'tokens': calls['tokens'],
+                'cost': round(calls['cost'], 6) if calls['cost'] is not None else None,
+                'errors': calls['errors'], 'running': running, 'deferred_total': deferred}
 
     def job(self,job_id):
         with self.connect() as con:
@@ -1262,7 +1384,14 @@ class Store:
                 con.execute("UPDATE leads SET pipeline_state='processing' WHERE id=?",(row['lead_id'],))
             return dict(claimed)
 
-    def finish_job(self,job,success,error='',result=None,retry_delay=None,skipped=False):
+    def finish_job(self,job,success,error='',result=None,retry_delay=None,skipped=False,
+                   deferred=False):
+        """Store the outcome of one claimed job.
+
+        ``deferred`` is a refusal by the daily quota, not an error: the job keeps its work
+        and is picked up by the next run without ``force`` (QA D2). Only a real failure
+        (garbage answer, network, 4xx/5xx after retries) ends as ``failed``.
+        """
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
             active=con.execute('''SELECT 1 FROM processing_jobs WHERE id=? AND lead_id=?
@@ -1274,7 +1403,7 @@ class Store:
             is_current=crm.matches_version(job['version_key'],lead)
             # `skipped` is terminal for this version: the stage was not executed by configuration,
             # so the row must not count as a completed qualification.
-            status=('skipped' if skipped else 'completed') if success else 'failed'
+            status=('skipped' if skipped else 'completed') if success else ('deferred' if deferred else 'failed')
             if not is_current:
                 status = 'skipped_stale'
             if status == 'failed' and retry_delay is not None and job['attempts'] <= number('RADAR_MAX_RETRIES', 2, 0, 5):
@@ -1322,7 +1451,7 @@ class Store:
                 con.execute('UPDATE leads SET route=?,qualification=? WHERE id=?',
                             ('REVIEW', json.dumps({'route':'REVIEW','reason':error[:200]}, ensure_ascii=False), job['lead_id']))
             con.execute('''UPDATE processing_jobs SET status=?,error=?,finished_at=CURRENT_TIMESTAMP
-                           WHERE id=?''',(status,error[:1500] if status=='failed' else '',job['id']))
+                           WHERE id=?''',(status,error[:1500] if status in ('failed','deferred') else '',job['id']))
             if success and is_current and job['stage'] in ('analyze','enrich') and not job['version_key'].endswith(':mvp'):
                 next_stage='enrich' if job['stage']=='analyze' else 'draft'
                 crm.add_job(con,job['lead_id'],next_stage,job['version_key'])
@@ -1333,9 +1462,11 @@ class Store:
                 if job['stage'] == 'qualify' and (not (result or {}).get('analyze') or lead['manual_route'] == 'REJECT'):
                     state = 'rejected' if (lead['manual_route'] or (result or {}).get('route')) == 'REJECT' else 'review'
                 con.execute('UPDATE leads SET pipeline_state=? WHERE id=?',
-                            (state if success else 'failed',job['lead_id']))
+                            (state if success else ('deferred' if status == 'deferred' else 'failed'),
+                             job['lead_id']))
             crm.add_event(con,job['lead_id'],'job_'+status,
-                          {'stage':job['stage'],'job_id':job['id'],'error':error[:200] if status=='failed' else ''})
+                          {'stage':job['stage'],'job_id':job['id'],
+                           'error':error[:200] if status in ('failed','deferred') else ''})
             return status
 
     def retry_job(self,job_id):
@@ -1369,12 +1500,18 @@ class Store:
             row = con.execute('SELECT result FROM model_results WHERE stage=? AND cache_key=?', (stage,key)).fetchone()
             return json.loads(row[0]) if row else None
 
+    def model_calls_today(self):
+        """Paid calls already spent today — the remainder is what a run may still use."""
+        with self.connect() as con:
+            return con.execute("SELECT COUNT(*) FROM model_calls "
+                               "WHERE called_at>=datetime('now','start of day')").fetchone()[0]
+
     def reserve_model_call(self, stage, *, lead_id=None, model=''):
         """Reserve one paid attempt; returns its ledger id or None when the daily cap is reached."""
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
             used = con.execute("SELECT COUNT(*) FROM model_calls WHERE called_at>=datetime('now','start of day')").fetchone()[0]
-            if used >= number('RADAR_DAILY_MODEL_CALLS', 30, 0, 1000):
+            if used >= daily_model_limit():
                 return None
             cursor = con.execute('INSERT INTO model_calls(stage,lead_id,model) VALUES(?,?,?)', (stage, lead_id, model))
             return int(cursor.lastrowid)
@@ -1392,12 +1529,13 @@ class Store:
         total = measured(usage.get('total_tokens'))
         if total is None and (prompt is not None or completion is not None):
             total = (prompt or 0) + (completion or 0)
-        cost = usage.get('cost')
+        # The provider's own figure when it sends one, else a rate-based estimate; a call
+        # without any measurement stays NULL instead of claiming a zero cost (QA M3).
+        cost = estimate_cost(usage)
         with self.connect() as con:
             con.execute('''UPDATE model_calls SET status=?,error=?,prompt_tokens=?,completion_tokens=?,
                 total_tokens=?,cost=?,duration_ms=?,finished_at=CURRENT_TIMESTAMP WHERE id=?''',
-                (status, str(error)[:300], prompt, completion, total,
-                 float(cost) if type(cost) in (int, float) and cost >= 0 else None,
+                (status, str(error)[:300], prompt, completion, total, cost,
                  measured(duration_ms), call_id))
 
     def record_intelligence_run(self, *, lead_id, stage, model, prompt_version, source_hash,
@@ -1440,22 +1578,28 @@ class Store:
         return value
 
     def model_usage(self):
-        """Aggregated real-attempt statistics, grouped by stage."""
+        """Aggregated real-attempt statistics, grouped by stage.
+
+        ``cost`` is ``None`` when no call reported one: a missing measurement is not a
+        zero-ruble call (QA M3). ``tokens`` stays a sum, because «0 tokens» is a fact.
+        """
         with self.connect() as con:
             rows = con.execute('''SELECT stage,COUNT(*) calls,COALESCE(SUM(status='ok'),0) ok,
                 COALESCE(SUM(status='error'),0) errors,COALESCE(SUM(total_tokens),0) tokens,
-                COALESCE(SUM(cost),0) cost,COALESCE(AVG(duration_ms),0) avg_ms,
+                SUM(cost) cost,COALESCE(AVG(duration_ms),0) avg_ms,
                 MAX(called_at) last_call FROM model_calls GROUP BY stage ORDER BY stage''').fetchall()
         stages = {row['stage']: {'calls': row['calls'], 'ok': row['ok'], 'errors': row['errors'],
-                                 'tokens': row['tokens'], 'cost': round(row['cost'], 6),
+                                 'tokens': row['tokens'],
+                                 'cost': round(row['cost'], 6) if row['cost'] is not None else None,
                                  'avg_ms': round(row['avg_ms']), 'last_call': row['last_call']}
                   for row in rows}
+        measured = [item['cost'] for item in stages.values() if item['cost'] is not None]
         return {'stages': stages,
                 'calls': sum(item['calls'] for item in stages.values()),
                 'ok': sum(item['ok'] for item in stages.values()),
                 'errors': sum(item['errors'] for item in stages.values()),
                 'tokens': sum(item['tokens'] for item in stages.values()),
-                'cost': round(sum(item['cost'] for item in stages.values()), 6)}
+                'cost': round(sum(measured), 6) if measured else None}
 
     def model_cooldown(self, stage, delay=None):
         with self.connect() as con:

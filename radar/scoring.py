@@ -36,7 +36,10 @@ VERSION = 'ranking/2'
 # Bumped on any change to the rules themselves (gates, factor values, ordering), so a stored
 # score from an older build is recomputed instead of silently staying in the feed.
 # r5: QA D-2 (false gates), D-5 (Kwork lead generation).
-REVISION = 5
+# r6: QA H3 (teacher/analyst vacancies passed the gates) and H4 («Успеть сейчас» is a
+#     priority layer: a deadline inside a day with few proposals sorts first). The five
+#     weighted factors and their default weights are unchanged.
+REVISION = 6
 FACTOR_ORDER = ('relevance', 'format', 'freshness', 'money', 'clarity')
 FACTOR_LABELS = {
     'relevance': 'Релевантность компетенциям',
@@ -92,7 +95,13 @@ _OTHER_ROLE = re.compile(r'\b(?:бухгалтер(?:ша|а|у|ом|е|ы|ов|
                          r'логист(?:а|у|ом|е|ы|ов|ам|ами|ах)?|курьер\w*|'
                          r'водител\w*|официант\w*|продавец\w*|ассистент\w*|рекрутер\w*|'
                          r'тестировщик\w*|менеджер\s+по\s+продажам|оператор\w*|'
-                         r'кладовщик\w*|сметчик\w*|hr\b|менеджер\s+по\s+закупкам)\b', re.I)
+                         r'кладовщик\w*|сметчик\w*|hr\b|менеджер\s+по\s+закупкам|'
+                         # QA H3: hh vacancies «Аналитик 1С:Бухгалтерия» and «Преподаватель
+                         # 1С: Бухгалтерия» reached the feed as if they were orders. A
+                         # teacher and an accounting analyst are another role, not a 1C
+                         # developer. «Аналитик-разработчик 1С» stays a developer: the
+                         # compound is named as one role and the lookahead keeps it.
+                         r'преподавател\w*|аналитик(?!-\s*разработчик)\w*)\b', re.I)
 _WEB = re.compile(r'\b(?:сайт\w*|верстк\w*|лендинг\w*|opencart|wordpress|woocommerce|'
                   r'bitrix|битрикс|seo|интернет-магазин\w*|tilda|тильда)\b', re.I)
 # A website named in the title *as the object of work*, not as the counterpart of an
@@ -505,15 +514,33 @@ def combine(measurement, current=None, risk_cap=None):
             'factors': factors, 'explanation': explanation(factors)}
 
 
+def urgency(lead, now=None):
+    """«Успеть сейчас»: a deadline inside a day with few proposals.
+
+    Delegated to ``radar/reply.py`` so the label on the card and the feed order use one
+    rule. ``None`` when the source says nothing about the deadline or competition — an
+    unknown is not «not urgent».
+    """
+    from . import reply
+    return reply.urgency(lead, now)
+
+
 def evaluate(lead, now=None, current=None):
     """Score one publication.
 
     Returns a mapping with ``score`` (0..100), the gate that excluded it from the
     feed, the per-factor contributions that produced the number and a one-line
-    explanation for the interface.
+    explanation for the interface. ``urgent`` carries the «Успеть сейчас» layer: a
+    deadline inside a day with few proposals, which sorts before the score (QA H4).
     """
     measurement = measure(lead, now)
-    return {**measurement, **combine(measurement, current)}
+    combined = combine(measurement, current)
+    urgent = urgency(lead, now)
+    if urgent:
+        prefix = f"Успеть сейчас — {urgent['reason']}"
+        combined['explanation'] = (f'{prefix}; {combined["explanation"]}'
+                                   if combined['explanation'] else prefix)
+    return {**measurement, **combined, 'urgent': urgent}
 
 
 def explanation(factors, limit=4):
@@ -527,17 +554,18 @@ def explanation(factors, limit=4):
     return ', '.join(parts)
 
 
-def order_key(measurement, combined, lead_id=None, commercial_rank=None):
+def order_key(measurement, combined, lead_id=None, commercial_rank=None, urgent=None):
     """Feed order, identical to the SQL ``ORDER BY`` in ``radar/storage.py``.
 
-    Gate first (excluded leads last), then the explainable score, then the two
-    tie-breakers required by the specification — freshness, then budget — then the
-    ranking/1 priority for a dossier lead, and finally the row id so the order is
-    always deterministic.
+    Gate first (excluded leads last), then the «Успеть сейчас» layer, then the explainable
+    score, then the two tie-breakers required by the specification — freshness, then
+    budget — then the ranking/1 priority for a dossier lead, and finally the row id so the
+    order is always deterministic. Urgency is a layer, not a hidden weight: a lead that
+    must be answered today is not ranked below a fresher but undated one (QA H4).
     """
     hours = measurement['hours']
     budget = measurement['budget']
-    return (0 if measurement['gated'] else 1, combined['score'],
+    return (0 if measurement['gated'] else 1, 1 if urgent else 0, combined['score'],
             -1 if hours is None else -hours,
             -1 if budget is None else budget,
             -1 if commercial_rank is None else commercial_rank,
@@ -545,10 +573,10 @@ def order_key(measurement, combined, lead_id=None, commercial_rank=None):
 
 
 def sort_key(lead, now=None, current=None):
-    """Deterministic feed order: score, then freshness, then budget."""
+    """Deterministic feed order: urgency layer, score, then freshness, then budget."""
     measurement = measure(lead, now)
     return order_key(measurement, combine(measurement, current),
-                     lead.get('id'), lead.get('commercial_rank'))
+                     lead.get('id'), lead.get('commercial_rank'), urgency(lead, now))
 
 
 def rank(leads, now=None, current=None):

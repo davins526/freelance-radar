@@ -443,14 +443,17 @@ def check_links(store, *, fetch=None, limit=None, pause=None, now=None):
 
     ``RADAR_LINK_CHECK_MAX_SECONDS`` bounds the whole batch: a board that stops answering
     must not stretch the morning run to an hour. The remaining links stay in the queue and
-    are checked next time — the queue is fair, so nothing is lost.
+    are checked next time — the queue is fair, so nothing is lost. The default is wide
+    enough for a full batch of ``RADAR_LINK_CHECK_BATCH`` links at the polite pause: the
+    old 120 s stopped after 14 of 17 links (QA D5). The request rate is unchanged.
     """
     _guard(store)
     pause = number('RADAR_LINK_CHECK_PAUSE', 2, 0, 60) if pause is None else pause
-    budget = number('RADAR_LINK_CHECK_MAX_SECONDS', 120, 10, 3600)
+    budget = number('RADAR_LINK_CHECK_MAX_SECONDS', 600, 10, 3600)
     batch = check_queue(store, limit=limit)
     report = {'queued': len(batch), 'checked': 0, 'active': 0, 'closed': 0,
-              'unavailable': 0, 'unknown': 0, 'errors': 0, 'stopped': ''}
+              'unavailable': 0, 'unknown': 0, 'errors': 0, 'stopped': '',
+              'budget_s': budget, 'remaining': 0}
     started = time.monotonic()
     for index, row in enumerate(batch):
         if index and pause:
@@ -466,6 +469,9 @@ def check_links(store, *, fetch=None, limit=None, pause=None, now=None):
             continue
         report['checked'] += 1
         report[outcome['result']] = report.get(outcome['result'], 0) + 1
+    # «Осталось в очереди» is the honest number behind a partial batch: the next pass
+    # continues from here, so a stop is visible instead of being read as «проверено всё».
+    report['remaining'] = max(0, len(batch) - report['checked'])
     return report
 
 
@@ -479,17 +485,80 @@ def closed_candidates(store):
             AND COALESCE(archived_at,'')='' AND source_status='closed' ''').fetchall()]
 
 
+# The age policy is per source (ATLAS decision, QA D4): an order board keeps a publication
+# for weeks, a fast freelance feed does not. ``RADAR_ARCHIVE_AFTER_DAYS`` stays the default,
+# ``RADAR_ARCHIVE_AFTER_DAYS_<SOURCE>`` overrides one board.
+SOURCE_ARCHIVE_DAYS = {'infostart': 30, 'kwork': 14}
+
+
+def archive_days(source=None, default=None):
+    """Days a publication of ``source`` may live before the age policy archives it."""
+    fallback = number('RADAR_ARCHIVE_AFTER_DAYS', 7, 1, 365) if default is None else int(default)
+    if not source:
+        return fallback
+    name = 'RADAR_ARCHIVE_AFTER_DAYS_' + re.sub(r'[^A-Z0-9]', '_', str(source).upper())
+    return number(name, SOURCE_ARCHIVE_DAYS.get(source, fallback), 1, 365)
+
+
+def age_days(row):
+    """Age of a publication in days, from the query's own ``age_days`` column."""
+    try:
+        return float(row['age_days'])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def stale_candidates(store, *, days=None):
-    """Leads older than ``RADAR_ARCHIVE_AFTER_DAYS`` that are still in the feed.
+    """Leads older than their own source policy that are still in the feed.
 
     The age comes from ``published_at``; when the board gives no date, from ``first_seen``.
+    An explicit ``days`` (tests, the operator's one-off) overrides the per-source policy.
     """
-    days = number('RADAR_ARCHIVE_AFTER_DAYS', 7, 1, 365) if days is None else int(days)
+    default = archive_days(None) if days is None else int(days)
+    # The query window is the *widest* policy (the smallest threshold): every lead that any
+    # source would archive is fetched, and the per-source limit is applied below.
+    span = default if days is not None else min([default, *SOURCE_ARCHIVE_DAYS.values()])
+
+    def limit_of(source):
+        return default if days is not None else archive_days(source, default)
+
     with store.connect() as con:
-        return [dict(row) for row in con.execute(f'''SELECT * FROM leads WHERE demo=0 AND ({AUDIT_LEAD})=0
+        rows = [dict(row) for row in con.execute(f'''SELECT *,
+            julianday('now') - julianday(COALESCE(NULLIF(published_at,''), first_seen)) AS age_days
+            FROM leads WHERE demo=0 AND ({AUDIT_LEAD})=0
             AND COALESCE(archived_at,'')=''
             AND julianday(COALESCE(NULLIF(published_at,''), first_seen)) <= julianday('now', ?)''',
-            (f'-{days} days',)).fetchall()]
+            (f'-{span} days',)).fetchall()]
+    return [row for row in rows if (age_days(row) or 0) >= limit_of(row.get('source'))]
+
+
+def restore_under_policy(store, *, now=None):
+    """Return leads archived as «stale» whose age now fits their source's policy.
+
+    The old single 7-day rule archived 75 Infostart orders that live for a month; a policy
+    change must bring them back instead of leaving the feed short (ATLAS decision, QA D4).
+    Idempotent: a lead that already fits the policy has no ``archived_at`` left to clear.
+    """
+    _guard(store)
+    restored = []
+    with store.connect() as con:
+        con.execute('BEGIN IMMEDIATE')
+        rows = [dict(row) for row in con.execute(f'''SELECT *,
+            julianday('now') - julianday(COALESCE(NULLIF(published_at,''), first_seen)) AS age_days
+            FROM leads WHERE demo=0 AND ({AUDIT_LEAD})=0
+            AND COALESCE(archived_at,'')<>'' AND archive_reason='stale' ''').fetchall()]
+        for row in rows:
+            if is_protected(row):
+                continue
+            if (age_days(row) or 0) >= archive_days(row.get('source')):
+                continue
+            con.execute("UPDATE leads SET archived_at='', archive_reason='' WHERE id=?", (row['id'],))
+            crm.add_event(con, row['id'], 'restored',
+                          {'reason': 'stale', 'reason_label': archive_reason_label('stale'),
+                           'trigger': 'archive_policy', 'archive_days': archive_days(row.get('source'))},
+                          'system')
+            restored.append(int(row['id']))
+    return {'restored': len(restored), 'ids': restored[:100]}
 
 
 def archive_closed(store, *, now=None):
@@ -517,8 +586,8 @@ def archive_stale(store, *, days=None, now=None):
     A lead with ``unavailable``/``unknown`` is archived here only by age — never as closed.
     """
     _guard(store)
-    days = number('RADAR_ARCHIVE_AFTER_DAYS', 7, 1, 365) if days is None else int(days)
     rows = stale_candidates(store, days=days)
+    days = archive_days(None) if days is None else int(days)
     archived, skipped = 0, 0
     reasons = {}
     with store.connect() as con:
@@ -537,7 +606,8 @@ def archive_stale(store, *, days=None, now=None):
             archived += 1
             reasons[reason] = reasons.get(reason, 0) + 1
     return {'candidates': len(rows), 'archived': archived, 'skipped_protected': skipped,
-            'reasons': reasons, 'days': days}
+            'reasons': reasons, 'days': days,
+            'policy': {source: archive_days(source) for source in ('infostart', 'kwork')}}
 
 
 # ---------------------------------------------------------------------------
@@ -861,6 +931,9 @@ def run(store, *, fetch=None, check=True, purge_records=False, backup=None, appl
                 report['check_stopped'] = checks['stopped']
         except Exception as error:  # noqa: BLE001 - a run must report, not crash
             report['stop'] = f'check_failed:{type(error).__name__}'
+    # A policy change returns what it now allows *before* anything is archived again.
+    policy = restore_under_policy(store, now=now)
+    report['restored_by_policy'] = policy['restored']
     closed = archive_closed(store, now=now)
     stale = archive_stale(store, now=now)
     report['archived_closed'] = closed['archived']

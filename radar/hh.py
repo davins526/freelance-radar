@@ -15,15 +15,36 @@ from .rss import published_at, read_channel
 
 BASE_URL = 'https://api.hh.ru'
 RSS_URL = 'https://hh.ru/search/vacancy/rss'
+# Reasons a vacancy is not an order: the RSS feed cannot filter them, so the gate runs here.
+NOT_AN_ORDER = ('staff', 'not_1c', 'other_role', 'equipment', 'study')
+
+
+def project_only_lead(lead):
+    """True when the publication can be an order for a 1C developer.
+
+    The RSS snippet is a truncated description, so this is a conservative filter: it only
+    drops what the hard gates already reject structurally (staff vacancy, non-1C, another
+    role, equipment work, study task). A kept lead is not «verified as an order», it is
+    «not rejected», and the feed gate still applies the same rules to the full text.
+    """
+    from .scoring import gate_of
+    return gate_of(lead)[0] not in NOT_AN_ORDER
 
 
 def collect_rss(queries, *, limit_per_query=15, max_details=30, project_only=False, search_fields=('name',)):
+    """Public HH RSS: the only HH access path without an API key.
+
+    Measured on 2026-11-22 against the live feed: the RSS endpoint returns a fixed window
+    of 20 items and ignores ``per_page``. It accepts ``text``/``search_field`` but it does
+    NOT apply ``employment_form``: asking for ``PROJECT``/``PART`` returned couriers,
+    waiters and tutors instead of orders, and the text constraint was dropped at the same
+    time. So the request carries no employment filter, and the format filter runs locally
+    (:func:`project_only_lead`) — the alternative was silently storing staff vacancies.
+    """
     leads = {}
     for query in queries:
         params = {'text': query, 'search_field': search_fields, 'order_by': 'publication_time',
                   'enable_snippets': 'true', 'no_magic': 'true'}
-        if project_only:
-            params['employment_form'] = ('PROJECT', 'PART')
         channel = read_channel(f'{RSS_URL}?{urlencode(params, doseq=True)}', 'HeadHunter')
         accepted = 0
         for item in channel.findall('item'):
@@ -45,9 +66,10 @@ def collect_rss(queries, *, limit_per_query=15, max_details=30, project_only=Fal
             raw = {'id': vacancy_id, 'name': title, 'description': summary,
                    'alternate_url': f'https://hh.ru/vacancy/{vacancy_id}',
                    'employer': {'name': employer}, 'published_at': published_at(item.findtext('pubDate', ''))}
-            if project_only:
-                raw['employment_form'] = {'id': 'PART', 'name': 'Подработка / частичная занятость (фильтр HH)'}
-            leads[vacancy_id] = {**normalize_vacancy(raw), 'description_excerpt': True}
+            lead = {**normalize_vacancy(raw), 'description_excerpt': True}
+            if project_only and not project_only_lead(lead):
+                continue
+            leads[vacancy_id] = lead
             accepted += 1
             if len(leads) >= max_details:
                 return list(leads.values())
@@ -79,10 +101,12 @@ class HHClient:
     def from_environment(cls, opener=None, pause: float = 0.35):
         # Здесь не происходит HTTP-запросов: проверка настройки безопасна.
         from pathlib import Path
+        from .settings import database_path
+        database = database_path(Path(__file__).resolve().parent.parent)
         return cls(os.getenv('HH_USER_AGENT', ''), os.getenv('HH_ACCESS_TOKEN', ''),
                    opener=opener, pause=pause, client_id=os.getenv('HH_CLIENT_ID', ''),
                    client_secret=os.getenv('HH_CLIENT_SECRET', ''),
-                   token_cache=Path(os.getenv('RADAR_DB_PATH', str(Path(__file__).resolve().parent.parent / 'data' / 'leads.sqlite3'))).parent / '.hh_app_token.json')
+                   token_cache=database.parent / '.hh_app_token.json')
 
     @property
     def auth_mode(self):

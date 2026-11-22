@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const state = {tab:'all', search:'', taskType:'all', config:'all', source:'all', project:'0', sort:'score', route:'feed', mode:'all', items:[], current:null};
+  const state = {tab:'all', search:'', taskType:'all', config:'all', source:'all', project:'0', sort:'score', route:'feed', gate:'', mode:'all', items:[], current:null};
   const modeKey = 'radar.workMode';
   try {const saved = localStorage.getItem(modeKey); if (['dev','cons'].includes(saved)) state.mode = saved;} catch {}
   let runtime = {};
@@ -25,13 +25,25 @@
   const pageSize = 100;
   const $ = id => document.getElementById(id);
   const modeButtons = [...$('work-mode').querySelectorAll('[data-mode]')];
+  let modeCounts = null;
+  function modeTitle(button) {
+    const name = button.dataset.mode === 'dev' ? 'Разработка' : 'Консультации';
+    const total = modeCounts?.[button.dataset.mode];
+    const rule = modeCounts?.preliminary?.[button.dataset.mode] ?? 0;
+    const active = button.dataset.mode === state.mode;
+    if (total != null) {
+      return `${name}: ${total}${rule ? `, из них ${rule} определено по тексту без ИИ` : ''}` +
+        (active ? ' · нажмите, чтобы сбросить режим' : '');
+    }
+    return active
+      ? `Сбросить режим ${button.dataset.mode.toUpperCase()}`
+      : (button.dataset.mode === 'dev' ? 'Показать только задачи на разработку' : 'Показать только консультации');
+  }
   function syncMode() {
     for (const button of modeButtons) {
       const active = button.dataset.mode === state.mode;
       button.setAttribute('aria-pressed', String(active));
-      button.title = active
-        ? `Сбросить режим ${button.dataset.mode.toUpperCase()}`
-        : (button.dataset.mode === 'dev' ? 'Показать только задачи на разработку' : 'Показать только консультации');
+      button.title = modeTitle(button);
     }
   }
   syncMode();
@@ -50,7 +62,7 @@
   let classifiedCount;
   let pipelineRevision;
   const pipelineStatuses = {unprocessed:'Не запущено',queued:'В очереди',processing:'Выполняется',ready:'Готово',review:'Нужна проверка',rejected:'Отклонён квалификацией',failed:'Ошибка — этап можно повторить в очереди'};
-  const jobStatuses = {queued:'В очереди',running:'Выполняется',completed:'Готово',failed:'Ошибка',skipped_stale:'Пропущен: объявление обновилось'};
+  const jobStatuses = {queued:'В очереди',running:'Выполняется',completed:'Готово',failed:'Ошибка',skipped:'Пропущено по настройке',skipped_stale:'Пропущен: объявление обновилось'};
   const badge = cfg => `<span class="chip ${cfg === 'РКБ / ЖКХ' ? 'chip-jkh' : cfg === 'БП' ? 'chip-bp' : ''}">${escapeHtml(cfg)}</span>`;
   let toastTimer;
   let refreshId = 0;
@@ -115,20 +127,31 @@
   }
   function rowHtml(item) {
     const task = taskTypes[item.effective_task_type ?? item.task_type];
+    // `rule` means the type came from the local text rule, not from Jev or DeepSeek.
+    const taskChip = task ? `<span class="chip task-chip"${item.task_kind_source === 'rule'
+      ? ' title="Тип работы определён по тексту, без ИИ — предварительно"' : ''}>${escapeHtml(task)}${item.task_kind_source === 'rule' ? ' ≈' : ''}</span>` : '';
     const conf = (item.config_names || []).slice(0,2).map(badge).join('') || '<span class="muted-text">—</span>';
-    const score = item.commercial?.attractiveness ?? item.score;
+    // The feed is ordered by the explainable score; the old heuristic stays as a fallback
+    // for a database that has not been rescored yet.
+    const ranking = item.ranking || {};
+    const score = ranking.score ?? item.commercial?.attractiveness ?? item.score;
     let scoreClass = score>=60?'':score>=40?'score-mid':'score-low';
+    const scoreTitle = ranking.explanation
+      ? `Почему ${Number.isFinite(score) ? score : '—'}/100: ${ranking.explanation}`
+      : 'Оценка не рассчитана';
+    const gateChip = ranking.gate
+      ? `<span class="chip gate-chip" title="Не проходит в основную ленту">${escapeHtml(ranking.gate_label || ranking.gate)}</span>` : '';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
-      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? `<span class="chip task-chip">${escapeHtml(task)}</span>` : ''}</span></span>
-      <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}">${Number.isFinite(score) ? `${score}<span class="score-max">/100</span>` : '—'}</span></span>
+      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? taskChip : ''}${gateChip}</span></span>
+      <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}" title="${escapeHtml(scoreTitle)}">${Number.isFinite(score) ? `${score}<span class="score-max">/100</span>` : '—'}</span></span>
       <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
   async function refresh(append=false) {
     if (state.tab === 'chat') return;
     const request = ++refreshId;
     const q = new URLSearchParams({q:state.search, status:state.tab, config:state.config, source:state.source,
-      project:state.project, task_type:state.taskType, sort:state.sort, route:state.route, work_mode:state.mode, counts:'1', limit:pageSize, offset:append?state.items.length:0});
+      project:state.project, task_type:state.taskType, sort:state.sort, route:state.route, gate:state.gate, work_mode:state.mode, counts:'1', limit:pageSize, offset:append?state.items.length:0});
     const more = $('load-more');
     more.disabled = true;
     try {
@@ -143,7 +166,12 @@
       $('stat-projects').textContent=counts.projects;
       $('nav-total').textContent=counts.total;
       $('nav-promising').textContent=counts.promising;
-      for (const mode of ['dev','cons']) $('count-'+mode).textContent=counts.modes?.[mode] ?? '—';
+      modeCounts = counts.modes
+        ? {dev: counts.modes.dev ?? 0, cons: counts.modes.cons ?? 0,
+           preliminary: counts.modes_preliminary || {}}
+        : null;
+      for (const mode of ['dev','cons']) $('count-'+mode).textContent = counts.modes?.[mode] ?? '—';
+      syncMode();
       $('queue-count').textContent=`Очередь: ${stats.queued_jobs ?? 0}`;
       $('commercial-stats').textContent = runtime.mvp ? `Уникальные: ${stats.unique_leads} · REVIEW: ${stats.decisions?.REVIEW || 0} · REJECT: ${stats.decisions?.REJECT || 0} · Досье: ${stats.dossiers} · Заказы за 7 дней: ${stats.outcomes?.events?.won?.leads || 0}` : '';
       $('results-count').textContent=`(${counts.matched ?? state.items.length})`;
@@ -152,11 +180,32 @@
       if (append) $('lead-list').insertAdjacentHTML('beforeend', rows);
       else if (rows) $('lead-list').innerHTML=rows;
       else {
-        const hint = state.mode === 'all'
-          ? 'Измените фильтры, загрузите заказы или добавьте объявление вручную.'
-          : `В режиме ${state.mode.toUpperCase()} пока нет квалифицированных задач. Запустите обработку или дождитесь автообновления — тип работы определяется по досье DeepSeek.`;
-        $('lead-list').innerHTML=`<div class="empty-state"><h3>Ничего не найдено</h3><p>${escapeHtml(hint)}</p>${state.mode === 'all' ? '<button class="btn btn-secondary" id="empty-import">+ Добавить объявление</button>' : ''}</div>`;
-        if (state.mode === 'all') $('empty-import')?.addEventListener('click', openImport);
+        // A search with no hits is not «the CONS mode is empty»: the hint must name the
+        // query that produced it, otherwise the user is told about a mode they never chose
+        // (QA D-6).
+        const query = (state.search || '').trim();
+        const hint = query
+          ? `По запросу «${query}» ничего не найдено. Измените запрос или сбросьте фильтры.`
+          : state.mode === 'all'
+            ? 'Измените фильтры, загрузите заказы или добавьте объявление вручную.'
+            : `В режиме ${state.mode.toUpperCase()} пока нет подходящих задач. Тип работы берётся из досье DeepSeek, классификации Jev или, если ИИ ещё не запускался, из текста объявления (помечено ≈).`;
+        $('lead-list').innerHTML=`<div class="empty-state"><h3>Ничего не найдено</h3><p>${escapeHtml(hint)}</p>${
+          query ? '<button class="btn btn-secondary" id="empty-reset-search">Сбросить поиск</button>'
+          : state.mode === 'all' ? '<button class="btn btn-secondary" id="empty-import">+ Добавить объявление</button>'
+            : '<button class="btn btn-secondary" id="empty-reset-mode">Показать все задачи</button>'}</div>`;
+        if (query) $('empty-reset-search')?.addEventListener('click', () => {
+          state.search = '';
+          const input = $('query');
+          if (input) input.value = '';
+          refresh();
+        });
+        if (!query && state.mode === 'all') $('empty-import')?.addEventListener('click', openImport);
+        // A mode saved in localStorage must never trap the feed behind an empty result.
+        $('empty-reset-mode')?.addEventListener('click', () => {
+          state.mode = 'all';
+          try {localStorage.setItem(modeKey, 'all');} catch {}
+          syncMode(); refresh();
+        });
       }
       more.classList.toggle('hidden', !leads.has_more);
     } catch (e) {
@@ -217,9 +266,23 @@
       const overline = [item.demo ? 'Демо' : source, item.published_at && fmtDate(item.published_at)].filter(Boolean).join(' · ');
       const description = item.description?.trim() || 'Описание не указано.';
       const preview = description.replace(/\s+/g,' ').slice(0,320).replace(/\s+\S*$/, '');
+      // Explainability: every factor that produced the position is shown with its weight
+      // and its contribution, so the user can see the logic and dispute it.
+      const ranking = item.ranking || {};
+      const rankingFactors = (ranking.factors || []).filter(f => f.known);
+      const rankingBlock = ranking.score != null ? `<details class="lead-disclosure"${ranking.gate ? ' open' : ''}>
+        <summary>${ranking.gate
+          ? `Почему не в ленте · ${escapeHtml(ranking.gate_label || ranking.gate)} · скор ${Number(ranking.score)}/100`
+          : `Почему наверху · ${Number(ranking.score)}/100`}</summary>
+        <p>${escapeHtml(ranking.explanation || 'Нет данных для объяснения')}</p>
+        <ul class="ranking-factors">${rankingFactors.map(f => `<li><span>${escapeHtml(f.label)}</span> <span class="muted-text">вес ${f.weight}</span> <span>${f.value == null ? 'нет данных' : f.value}</span> <strong>${f.contribution > 0 ? '+' : ''}${Math.round(f.contribution)}</strong></li>`).join('')}</ul>
+        <p class="crm-muted">Веса ${escapeHtml(ranking.version || '')} · неизвестный фактор не обнуляет оценку, его вес перераспределяется.</p>
+      </details>` : '';
       const longDescription = description.length > 420 || description.split('\n').length > 6;
       const facts = [
-        ['Тип задачи',taskTypes[item.effective_task_type ?? item.task_type]],
+        ['Тип задачи',taskTypes[item.effective_task_type ?? item.task_type]
+          ? taskTypes[item.effective_task_type ?? item.task_type] +
+            (item.task_kind_source === 'rule' ? ' (по тексту, без ИИ)' : '') : ''],
         ['Заказчик',item.employer],
         [item.classification_verified ? 'Теги проверены ИИ' : 'Предварительные теги',
           (item.config_names || []).join(', ') || (item.classification_verified ? 'Без тегов' : '')],
@@ -238,7 +301,8 @@
         <section id="panel-overview" role="tabpanel" aria-labelledby="tab-overview" class="lead-pane">
           <dl class="lead-metrics"><div><dt>${item.employment === 'Фриланс-заказ' ? 'Бюджет' : 'Оплата'}</dt>
             <dd>${escapeHtml(salaryAmount(item) || (item.employment === 'Фриланс-заказ' ? 'Не указан' : 'Не указана'))}</dd></div>
-            <div><dt>${item.route ? 'Привлекательность' : 'Оценка Radar'}</dt><dd class="lead-rating">${scoreMarkup(item.route ? commercial.attractiveness : item.score)}</dd></div></dl>
+            <div><dt>${ranking.score != null ? 'Оценка для команды' : (item.route ? 'Привлекательность' : 'Оценка Radar')}</dt><dd class="lead-rating">${scoreMarkup(ranking.score ?? (item.route ? commercial.attractiveness : item.score))}</dd></div></dl>
+          ${rankingBlock}
           <div class="lead-controls">
             ${link ? `<a class="btn btn-primary" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">Открыть объявление ↗</a>` : ''}
             <label class="lead-status">Статус <select id="status-select" aria-label="Статус лида">${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${item.status===k?'selected':''}>${v}</option>`).join('')}</select></label>
@@ -353,8 +417,11 @@
       const steps=body.querySelectorAll('.lead-steps li');
       card.addEventListener('click',async()=>{
         const button=$('queue-lead');button.disabled=true;
-        try {const res=await postJson(`/api/v1/leads/${item.id}/pipeline`,{});
-          toast(res.job?.created?'Конвейер поставлен в очередь':'Для этой версии уже запускалась обработка');
+        try {
+          // A processed lead needs an explicit re-run; otherwise the queue silently refuses.
+          const rerun = item.pipeline_state !== 'unprocessed' && item.pipeline_state !== 'queued';
+          const res=await postJson(`/api/v1/leads/${item.id}/pipeline`,{force:rerun});
+          toast(res.job?.created?'Обработка поставлена в очередь':'Обработка уже выполняется');
           await refresh();if(card.isConnected)await openLead(id);
         }catch(e){toast(e.message,true);button.disabled=false;}
       });
@@ -396,12 +463,12 @@
           for (const step of steps) {
             const event = run.find(e=>e.details?.stage===step.dataset.stage && e.type.startsWith('job_'));
             const skipped = step.dataset.stage==='enrich' && run.some(e=>e.type==='enrichment_skipped');
-            const label = event?.type==='job_completed' ? (skipped?'Пропущено':'Готово') : event?.type==='job_failed' ? 'Ошибка' : '';
+            const label = event?.type==='job_skipped' ? 'Пропущено по настройке' : event?.type==='job_completed' ? (skipped?'Пропущено':'Готово') : event?.type==='job_failed' ? 'Ошибка' : '';
             let status = step.querySelector('small');
             if (!status) {status=document.createElement('small');step.append(status)}
             status.textContent=label;
           }
-          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен'};
+          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен'};
           historyList.innerHTML=results.items.length?results.items.map(e=>`<div class="history-item"><div class="history-title">${escapeHtml(names[e.type]||e.type)}</div><div class="history-meta">${escapeHtml(e.created_at)} · ${escapeHtml(e.actor)}</div><div class="history-details">${escapeHtml(e.details?.note||e.details?.error|| (e.details?.stage ? 'Этап: '+e.details.stage : ''))}</div></div>`).join(''):'<p class="crm-muted">История пока пустая.</p>';
         }catch(e){historyList.textContent='Не удалось загрузить историю';}
       }
@@ -486,9 +553,11 @@
     } catch(e){toast(e.message,true)}
   }
   async function openJobs(){
-    showDialog('ОБРАБОТКА','Очередь задач',`<button id="refresh-jobs" class="btn btn-secondary">Обновить очередь</button> <button id="classify-existing" class="btn btn-secondary">Классифицировать имеющиеся лиды</button><div id="jobs-list">Загружаем…</div>`);
+    // The bulk classification route is disabled in MVP mode, so do not offer a button that always fails.
+    const classify = runtime.mvp ? '' : ' <button id="classify-existing" class="btn btn-secondary">Классифицировать имеющиеся лиды</button>';
+    showDialog('ОБРАБОТКА','Очередь задач',`<button id="refresh-jobs" class="btn btn-secondary">Обновить очередь</button>${classify}<div id="jobs-toolbar"></div><div id="jobs-list">Загружаем…</div>`);
     $('refresh-jobs').addEventListener('click',()=>{openJobs();refresh()});
-    $('classify-existing').addEventListener('click', async event=>{
+    $('classify-existing')?.addEventListener('click', async event=>{
       const button = event.currentTarget;
       button.disabled = true;
       try {
@@ -502,8 +571,22 @@
     const list=$('jobs-list');
     try {const result=await getJson('/api/v1/jobs');
       list.innerHTML=result.items.length?result.items.map(job=>`<div class="crm-panel"><div class="crm-top"><h3>Лид #${job.lead_id} · ${escapeHtml(job.stage === 'classify' ? 'Классификация' : job.stage)}</h3><span class="crm-status-pill">${escapeHtml(jobStatuses[job.status]||job.status)}</span></div>
-        <p class="crm-muted">Попытки: ${job.attempts} · ${escapeHtml(job.created_at)}</p>${job.error?`<p class="insight risk">${escapeHtml(job.error)}</p>`:''}
+        <p class="crm-muted">Попытки: ${job.attempts} · ${escapeHtml(job.created_at)}</p>${job.status==='skipped'?'<p class="crm-muted">Этап не выполнялся: квалификация выключена или источник не разрешён. Повтор не нужен — запустите обработку после изменения настроек.</p>':''}${job.error?`<p class="insight risk">${escapeHtml(job.error)}</p>`:''}
         ${job.status==='failed'?`<button class="btn btn-secondary retry-job" data-id="${job.id}">Повторить этап</button>`:''}</div>`).join(''):'<p class="crm-muted">Очередь пуста. Запусти обработку из карточки лида.</p>';
+      const skipped = result.items.filter(job=>job.status==='skipped').length;
+      const toolbar = $('jobs-toolbar');
+      if (toolbar) {
+        toolbar.innerHTML = skipped ? `<p class="crm-muted">Пропущено по настройке: ${skipped}. После включения источника или Jev их можно запустить заново одной кнопкой.</p><button id="requeue-skipped" class="btn btn-secondary">Перезапустить пропущенные</button>` : '';
+        $('requeue-skipped')?.addEventListener('click', async event=>{
+          const button = event.currentTarget; button.disabled = true;
+          try {
+            const answer = await postJson('/api/v1/pipeline/requeue-skipped',{});
+            // A partial re-run must say how many are still blocked, not just how many were queued.
+            toast(answer.warning || (answer.queued ? `Поставлено в очередь: ${answer.queued}` : 'Нечего перезапускать'));
+            await refresh(); if (list.isConnected) await openJobs();
+          } catch (error) {toast(error.message,true); button.disabled = false}
+        });
+      }
       list.querySelectorAll('.retry-job').forEach(button=>button.addEventListener('click',async()=>{
         button.disabled=true;
         try{await postJson(`/api/v1/jobs/${Number(button.dataset.id)}/retry`,{});toast('Этап снова в очереди');await refresh();if(list.isConnected)await openJobs()}catch(e){toast(e.message,true);button.disabled=false}
@@ -680,7 +763,30 @@
   let searchTimer;
   $('query').addEventListener('input',e=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{state.search=e.target.value;refresh()},230)});
   $('task-type-filter').addEventListener('change',e=>{state.taskType=e.target.value;refresh()});
-  $('route-filter').addEventListener('change',e=>{state.route=e.target.value;refresh()});
+  $('route-filter').addEventListener('change',e=>{
+    state.route=e.target.value; state.gate='';
+    const audit = state.route === 'audit';
+    $('gate-filter').classList.toggle('hidden', !audit || !runtime.mvp || runtime.read_only);
+    document.querySelectorAll('.nav-button').forEach(b=>{
+      const active = b.dataset.tab === (audit ? 'audit' : 'all');
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', String(active));
+    });
+    if (audit) loadRanking();
+    refresh();
+  });
+  $('gate-filter').addEventListener('change',e=>{state.gate=e.target.value;refresh()});
+  function loadRanking() {
+    return getJson('/api/v1/ranking').then(info=>{
+      const gates = Object.entries(info.gates || {}).sort((a,b)=>b[1].count-a[1].count);
+      const select = $('gate-filter');
+      select.replaceChildren(new Option('Все причины', ''));
+      for (const [code, gate] of gates) select.add(new Option(`${gate.label} · ${gate.count}`, code));
+      select.value = state.gate;
+      $('nav-audit').textContent = info.gated ?? 0;
+      return info;
+    }).catch(()=>null);
+  }
   $('config-filter').addEventListener('change',e=>{state.config=e.target.value;refresh()});
   const sourceFilter = $('source-filter');
   for (const [id, name] of Object.entries(sources)) sourceFilter.add(new Option(name, id), sourceFilter.options.length-1);
@@ -693,7 +799,14 @@
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', String(active));
     });
-    state.tab = tab;
+    // «Аудит отбора» is a view of the same list: it switches the route to the leads that
+    // the hard gates kept out of the feed, and shows the reason filter.
+    const audit = tab === 'audit';
+    state.tab = audit ? 'all' : tab;
+    state.route = audit ? 'audit' : (state.route === 'audit' ? 'feed' : state.route);
+    state.gate = audit ? state.gate : '';
+    $('route-filter').value = state.route;
+    $('gate-filter').classList.toggle('hidden', !audit || !runtime.mvp || runtime.read_only);
     const chatOpen = tab === 'chat';
     $('work-mode').classList.toggle('hidden', chatOpen);
     $('leads-view').classList.toggle('hidden', chatOpen);
@@ -900,10 +1013,19 @@
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('overlay').classList.contains('hidden'))hideDialog()});
   $('export-button').addEventListener('click',()=>{$('export-menu').classList.toggle('hidden')});
   document.addEventListener('click',e=>{if(!e.target.closest('.drop-wrap'))$('export-menu').classList.add('hidden')});
+  let configWarnings = [];
+  // Configuration warnings belong next to the analysis status, which is written asynchronously.
+  function renderFooterWarning() {
+    const label = $('ai-state');
+    const base = label.textContent.replace(/\s*·\s*⚠.*$/s, '');
+    label.textContent = configWarnings.length ? `${base} · ⚠ ${configWarnings.join(' ')}` : base;
+    if (configWarnings.length) label.title = configWarnings.join('\n');
+  }
   function showAIStatus(s) {
     const label=$('ai-state');
     label.textContent=s.enabled ? `Ключ ${s.provider} указан` : 'Локальный анализ';
     if(s.enabled) label.title=`Анализ · ${s.model}\nКонсультация · ${s.consult_model}`;
+    renderFooterWarning();
   }
   let schedulerRunning = false;
   const fmtMoment = value => {
@@ -975,7 +1097,11 @@
     $('route-filter').classList.toggle('hidden',!runtime.mvp || runtime.read_only);
     if(runtime.read_only) $('ai-state').textContent='Тестовый режим · только просмотр';
     else getJson('/api/ai/status').then(showAIStatus).catch(()=>{$('ai-state').textContent='Режим анализа не определён';});
+    // Configuration warnings: a working build can look empty because of .env, not because of code.
+    configWarnings = Array.isArray(data.warnings) ? data.warnings : [];
+    renderFooterWarning();
     if(runtime.mvp) refresh();
+    if(runtime.mvp) loadRanking();
     if(!runtime.read_only) refreshScheduler();
   }).catch(()=>{});
   refresh();

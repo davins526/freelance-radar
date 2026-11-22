@@ -46,7 +46,9 @@ class HHTests(unittest.TestCase):
         def fake(request, timeout):
             url = urlsplit(request.full_url)
             self.assertEqual((url.netloc, url.path), ('hh.ru', '/search/vacancy/rss'))
-            self.assertEqual(parse_qs(url.query)['employment_form'], ['PROJECT', 'PART'])
+            # RSS does not apply employment_form: asking for PROJECT/PART returned couriers
+            # and waiters instead of orders and dropped the text filter (measured 2026-11-22).
+            self.assertNotIn('employment_form', parse_qs(url.query))
             self.assertIsNone(request.get_header('Authorization'))
             return Response(rss.encode())
 

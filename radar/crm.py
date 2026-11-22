@@ -89,6 +89,7 @@ def setup(con):
     con.execute('CREATE INDEX IF NOT EXISTS idx_jobs_queue ON processing_jobs(status,id)')
     if 'available_at' not in {r[1] for r in con.execute('PRAGMA table_info(processing_jobs)')}:
         con.execute('ALTER TABLE processing_jobs ADD COLUMN available_at TEXT')
+    normalize_skipped_jobs(con)
     con.execute('''CREATE TABLE IF NOT EXISTS model_results (
         stage TEXT NOT NULL, cache_key TEXT NOT NULL, model TEXT NOT NULL, schema_version TEXT NOT NULL,
         lead_id INTEGER REFERENCES leads(id) ON DELETE SET NULL, result TEXT NOT NULL,
@@ -168,6 +169,26 @@ def add_job(con, lead_id, stage, version_key):
     row = con.execute('SELECT id,status FROM processing_jobs WHERE lead_id=? AND stage=? AND version_key=?',
                       (lead_id, stage, version_key)).fetchone()
     return {'id': int(row['id']), 'status': row['status'], 'created':bool(cur.rowcount)}
+
+
+# Reasons that mean "the stage was not executed by configuration", not "the model answered".
+SKIPPED_REASON_PREFIX = 'Jev выключен'
+
+
+def normalize_skipped_jobs(con):
+    """Old builds stored a configuration stub as a *completed* qualify job.
+
+    Such a row looks like a finished qualification and blocks any reprocessing of the
+    same version, so a bulk re-run after enabling a source was impossible without
+    ``force``. The status now records that the stage was never executed. The update is
+    idempotent and only touches jobs whose lead still carries the stub reason.
+    """
+    return con.execute('''UPDATE processing_jobs SET status='skipped'
+        WHERE stage='qualify' AND status='completed' AND lead_id IN (
+            SELECT id FROM leads WHERE json_valid(qualification)
+            AND json_extract(qualification,'$.reason') LIKE ?)''',
+        (SKIPPED_REASON_PREFIX + '%',)).rowcount
+
 
 def version_key(row):
     digest = row['content_hash'] or content_hash(row)

@@ -111,11 +111,16 @@ class ScheduleConfig:
         return max(now, planned)
 
     def describe(self) -> dict:
+        from .sources import PROFILE_SOURCES, scan_quota
         return {'enabled': self.enabled, 'interval_minutes': self.interval_minutes,
                 'window': self.window_label(), 'start': self.start.strftime('%H:%M'),
                 'end': self.end.strftime('%H:%M'), 'timezone': self.tz_name,
                 'jev_cap_per_run': self.jev_cap, 'deep_cap_per_run': self.deep_cap,
-                'max_seconds_per_run': self.max_seconds, 'limit_per_source': self.limit}
+                'max_seconds_per_run': self.max_seconds, 'limit_per_source': self.limit,
+                # Профильные источники получают свою квоту (RADAR_SCAN_QUOTA), поэтому
+                # «limit_per_source» больше не описывает их окно.
+                'profile_sources': list(PROFILE_SOURCES),
+                'profile_quota': scan_quota(PROFILE_SOURCES[0], self.limit)}
 
 
 def setup(con):

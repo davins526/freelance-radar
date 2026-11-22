@@ -22,6 +22,8 @@ _READ = re.compile(r'/(?:index\.html|static/(?:app\.js|styles\.css|radar(?:-mark
 
 
 class ReadOnlyStore(Store):
+    read_only = True
+
     def __init__(self, path):
         self.path = path.resolve(strict=True)
 

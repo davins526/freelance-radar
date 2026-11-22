@@ -40,6 +40,14 @@ class ServerTests(unittest.TestCase):
     def test_01_health(self):
         s,data,_=self.get('/api/health');self.assertEqual(s,200);self.assertTrue(json.loads(data)['ok'])
 
+    def test_version_matches_version_file(self):
+        version_file=(Path(__file__).resolve().parent.parent/'VERSION.txt').read_text(encoding='utf-8-sig')
+        expected=version_file.splitlines()[0].split()[2]
+        s,data,_=self.get('/api/health')
+        self.assertEqual(s,200);self.assertEqual(json.loads(data)['version'],expected)
+        s,data,_=self.get('/api/v1/docs')
+        self.assertEqual(s,200);self.assertEqual(json.loads(data)['version'],expected)
+
     def test_intelligence_runs_endpoint_returns_audit_trail(self):
         lead_id,_=self.store.upsert(normalize_vacancy({'id':'intel-api','title':'Доработка 1С:ЖКХ',
                                                        'description':'Добавить колонку'},source='manual'))
@@ -328,10 +336,12 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual((job['lead_id'], job['stage'], job['status']), (saved['id'], 'analyze', 'queued'))
                 finally:
                     release_slow.set()
-                self.assertEqual(scan.result(timeout=3), {'items': [
+                result = scan.result(timeout=3)
+                self.assertEqual(result['items'], [
                     {'source': 'fl', 'error': 'FL.ru: источник недоступен'},
                     {'source': '1clancer', 'scanned': 1, 'added': 1, 'updated': 0, 'existing': 0},
-                ]})
+                ])
+                self.assertEqual(result['new_leads'], 1)
 
     def test_freelancehunt_open_projects_and_budget_currency(self):
         def project(id_, amount, currency, status=11):

@@ -398,3 +398,11 @@ h1, h2, h3, p { margin: 0; }
 }
 
 .task-chip { border-color: #747474; color: var(--ink); font-weight: 650; align-self: start; }
+
+/* Selection audit: the reason a publication never reached the main feed. */
+.gate-chip { border-style: dashed; border-color: #6d5a2f; color: #d8c48a; align-self: start; }
+
+.ranking-factors { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }
+.ranking-factors li { display: grid; grid-template-columns: minmax(0, 1.6fr) auto auto auto; gap: 8px; align-items: baseline; font-size: 13px; }
+.ranking-factors li strong { font-variant-numeric: tabular-nums; }
+.ranking-factors li .muted-text { color: var(--muted); font-size: 12px; }

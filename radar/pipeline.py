@@ -12,6 +12,9 @@ from radar import qualification as jev, dossier, classification, validation
 from radar.settings import cloud_allowed, flag
 from radar.transport import InvalidModelResponse, ProviderError
 
+# A configuration stub is not a qualification: the stage is recorded as `skipped`.
+SKIPPED_REASON = 'Jev выключен или источник не разрешён для облачного анализа'
+
 
 def cached(store, lead, stage, model, version, state, call):
     key = sha256(json.dumps([model, version, state], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -72,8 +75,9 @@ def qualify(store, lead, factory):
                                           usage=result.get('usage'), duration_ms=result.get('duration_ms'))
         return {**result, 'schema_version':jev.VERSION, 'route':route, 'reason':reason,
                 'analyze':route == 'KEEP' or route == 'REVIEW' and flag('RADAR_DEEP_REVIEW')}
-    return {'route':'REVIEW', 'reason':'Jev выключен или источник не разрешён для облачного анализа',
-            'analyze':False}
+    # Not a verdict: the stage never ran. Marked so the job ends as `skipped` and a later
+    # configuration change can re-queue it without `force`.
+    return {'route':'REVIEW', 'reason':SKIPPED_REASON, 'analyze':False, 'skipped':True}
 
 
 def commercial_classification(store, lead, factory, key, model):
@@ -124,9 +128,14 @@ def local_analysis(lead):
     }
 
 
-def process_one(store, ai_factory=None, hh_factory=None, jev_factory=None, priority=(), stages=None):
-    """Run one queued stage. Returns None when queue is empty, otherwise stage result."""
-    job=store.claim_next(priority, stages)
+def process_one(store, ai_factory=None, hh_factory=None, jev_factory=None, priority=(), stages=None,
+                lead_ids=None):
+    """Run one queued stage. Returns None when queue is empty, otherwise stage result.
+
+    ``lead_ids`` limits claiming to a curated batch (pilot run): every other queued job is
+    left untouched, so a scoped run cannot spend model budget outside the selection.
+    """
+    job=store.claim_next(priority, stages, lead_ids)
     if job is None:
         return None
     lead_id=job['lead_id']
@@ -217,7 +226,8 @@ def process_one(store, ai_factory=None, hh_factory=None, jev_factory=None, prior
             result={'draft':draft,'model':model}
         else:
             raise ValueError('Неизвестный этап')
-        outcome['status']=store.finish_job(job,True,result=result)
+        outcome['status']=store.finish_job(job,True,result=result,
+                                           skipped=bool(isinstance(result, dict) and result.get('skipped')))
     except Exception as exc:
         delay = None
         if isinstance(exc, InvalidModelResponse) and job['attempts'] == 1:

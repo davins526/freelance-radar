@@ -8,8 +8,8 @@
   <meta name="description" content="Radar Project — поиск проектов, заказов и вакансий в одном рабочем пространстве.">
   <title>Radar Project</title>
   <link rel="icon" type="image/svg+xml" href="/static/radar-mark.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=0.5.1">
-  <script src="/static/app.js?v=0.5.1" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=0.5.2">
+  <script src="/static/app.js?v=0.5.2" defer></script>
 </head>
 <body>
 <div class="app-shell">
@@ -22,6 +22,7 @@
     <nav class="main-nav" aria-label="Разделы">
       <button data-tab="all" class="nav-button active" aria-pressed="true"><span class="nav-icon" aria-hidden="true">◫</span> Все лиды <span id="nav-total" class="nav-count">—</span></button>
       <button data-tab="promising" class="nav-button" aria-pressed="false"><span class="nav-icon" aria-hidden="true">◇</span> Перспективные <span id="nav-promising" class="nav-count">—</span></button>
+      <button data-tab="audit" class="nav-button" aria-pressed="false" title="Объявления, которые не прошли жёсткие ворота отбора: резюме, услуги, штат, не-1С"><span class="nav-icon" aria-hidden="true">⚖</span> Аудит отбора <span id="nav-audit" class="nav-count">—</span></button>
       <button data-tab="chat" class="nav-button" aria-pressed="false"><span class="nav-icon" aria-hidden="true">▤</span> Чат</button>
     </nav>
     <div class="work-mode" role="group" aria-label="Рабочий режим" id="work-mode">
@@ -60,10 +61,11 @@
       <div class="filter-panel">
         <label class="searchbox"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg><input id="query" maxlength="120" placeholder="Поиск по задачам, компаниям, описаниям…" aria-label="Поиск"></label>
         <select id="source-filter" aria-label="Источник"><option value="all">Все источники</option></select>
-        <select id="task-type-filter" aria-label="Тип задачи"><option value="all">Все типы задач</option><option value="development">Разработка</option><option value="consultation">Консультация</option><option value="other">Другие задачи</option><option value="unclear">Нужно уточнить</option><option value="pending">Не классифицировано</option></select>
+        <select id="task-type-filter" aria-label="Тип задачи"><option value="all">Все типы задач</option><option value="development">Разработка</option><option value="consultation">Консультация</option><option value="other">Другие задачи</option><option value="unclear">Нужно уточнить</option><option value="pending" title="Объявления, которые ещё не оценивал ИИ (Jev или DeepSeek)">Без оценки ИИ</option></select>
         <select id="config-filter" aria-label="Конфигурации 1С"><option value="all">Все специализации</option><optgroup label="Конфигурации 1С"><option value="РКБ / ЖКХ">РКБ / ЖКХ</option><option value="БП">БП</option><option value="УТ">УТ</option><option value="ЗУП">ЗУП</option><option value="УНФ">УНФ</option><option value="ERP">ERP</option><option value="КА">КА</option><option value="УПП">УПП</option><option value="Документооборот">Документооборот</option></optgroup></select>
         <select id="project-filter" aria-label="Формат"><option value="0">Любой формат</option><option value="orders">Фриланс-заказы</option><option value="1">Проектный формат</option><option value="small">Небольшие задачи</option><option value="project_jobs">Проектные вакансии</option><option value="other_jobs">Другие вакансии</option></select>
-        <select id="route-filter" class="hidden" aria-label="Квалификация"><option value="feed">Основная лента</option><option value="KEEP">KEEP</option><option value="REVIEW">REVIEW</option><option value="REJECT">REJECT · аудит</option><option value="intake">Без сигнала · аудит отбора</option></select>
+        <select id="route-filter" class="hidden" aria-label="Квалификация"><option value="feed">Основная лента</option><option value="KEEP">KEEP</option><option value="REVIEW">REVIEW</option><option value="REJECT">REJECT · аудит</option><option value="intake">Без сигнала · аудит отбора</option><option value="audit">Аудит отбора (ворота)</option></select>
+        <select id="gate-filter" class="hidden" aria-label="Причина отбора"><option value="">Все причины</option></select>
         <select id="sort" aria-label="Сортировка"><option value="score">По релевантности</option><option value="newest">По дате</option><option value="oldest">Сначала старые</option></select>
       </div>
       <div class="column-head"><span>ПРОЕКТ / КОМПАНИЯ</span><span>СПЕЦИАЛИЗАЦИЯ</span><span>ОЦЕНКА</span><span>СТАТУС</span><span></span></div>

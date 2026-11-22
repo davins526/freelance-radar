@@ -29,9 +29,12 @@ class RC2Tests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.store = Store(Path(tmp.name) / 'rc2.sqlite3')
 
-    def add(self, identity, title, description, *, source='manual', url=''):
+    def add(self, identity, title, description, *, source='manual', url=None):
+        # A real lead always has a link to its source; a fixture without one would be gated
+        # as «нет ссылки» and never reach the feed.
         return self.store.upsert(normalize_vacancy({'id': identity, 'title': title, 'description': description,
-                                                   'url': url}, source=source), auto_pipeline=True)[0]
+                                                   'url': url or f'https://example.invalid/{identity}'},
+                                                  source=source), auto_pipeline=True)[0]
 
     @staticmethod
     def jev(**values):
@@ -53,13 +56,19 @@ class RC2Tests(unittest.TestCase):
                   'Разработка сайта на 1С-Битрикс', 'Фото пейзажа')
         rows = [{'id': str(i), 'type': 'gig', 'title': title, 'url': f'https://example.invalid/{i}',
                  'publishedAt': (now - timedelta(days=i)).isoformat()} for i, title in enumerate(titles)]
-        with patch.object(sources, 'read_json', return_value=rows), patch('radar.qualification.open_jev') as send:
+        with patch.object(sources, 'read_json', return_value=rows), patch('radar.qualification.open_jev') as send, \
+                patch.dict(os.environ, {'RADAR_SCAN_QUOTA': '2'}):
+            # The per-source quota is pinned here: openradar is a profile source, so its
+            # default quota (60) would keep every candidate. RADAR_SCAN_QUOTA=2 restores the
+            # boundary this test is about.
             scan = lambda: search_sources(self.store, {'sources': ['openradar'], 'limit': 2})['items'][0]
             report = scan()
             self.assertEqual([report[k] for k in ('added', 'queued', 'deferred', 'no_signal')], [5, 2, 2, 1])
             self.assertEqual([scan()['queued'], len(self.store.jobs())], [0, 2])
             for _ in range(2):
-                self.assertEqual(process_one(self.store)['status'], 'completed')
+                # OpenRadar is not in RADAR_CLOUD_SOURCES here, so the stage is skipped by
+                # configuration and the job is recorded as `skipped`, not as a verdict.
+                self.assertEqual(process_one(self.store)['status'], 'skipped')
             send.assert_not_called()
         all_rows = {row['title']: row for row in self.store.list()}
         self.assertIn('configured_exclusion_is_context_only', all_rows[titles[2]]['intake']['reasons'])
@@ -67,7 +76,12 @@ class RC2Tests(unittest.TestCase):
         self.assertEqual(all_rows[titles[4]]['intake']['decision'], 'no_signal')
         self.assertEqual(self.store.list(sort='newest')[0]['title'], titles[0])
         feed = [row['title'] for row in self.store.list(route='feed')]
-        self.assertLess(feed.index(titles[1]), feed.index(titles[0]))
+        # A rental ad is no longer merely outranked: the «услуги / реклама / аренда» gate
+        # keeps it out of the feed and lists it in the selection audit with its reason.
+        self.assertNotIn(titles[0], feed)
+        self.assertIn(titles[1], feed)
+        audit = {row['title']: row for row in self.store.list(route='audit')}
+        self.assertEqual(audit[titles[0]]['ranking']['gate'], 'offer')
         self.assertNotIn(titles[4], feed)
         self.assertEqual([row['title'] for row in self.store.list(route='intake')], [titles[4]])
 
@@ -87,8 +101,10 @@ class RC2Tests(unittest.TestCase):
         with self.jev(one_c=.8, integration=.98, category='consultation'):
             self.assertEqual(process_one(self.store)['status'], 'completed')
         self.assertEqual(self.store.get(lead)['route'], 'KEEP')
-        self.assertEqual(self.store.get(lead)['effective_task_type'], '')
-        self.assertEqual(self.store.feed_counts()['modes'], {'dev': 0, 'cons': 0})
+        # The stored Jev category is a model verdict and now drives DEV/CONS before a dossier exists.
+        item = self.store.get(lead)
+        self.assertEqual((item['effective_task_type'], item['task_kind_source']), ('consultation', 'legacy'))
+        self.assertEqual(self.store.feed_counts()['modes'], {'dev': 0, 'cons': 1})
         self.assertEqual(self.deep(task_category='development', work_kind='integration', external_systems=['Битрикс', 'SAP'],
                                   facts=['Настроить передачу остатков', 'Договор подписан'])['status'], 'completed')
         item = self.store.get(lead)
@@ -161,7 +177,8 @@ class RC2Tests(unittest.TestCase):
     def test_invalid_deep_is_retried_once_and_telegram_is_independently_blocked(self):
         tg = self.add('t', '1С', 'Задача', url='https://t.me/example/1')
         with patch('radar.qualification.open_jev') as send:
-            self.assertEqual(process_one(self.store)['status'], 'completed')
+            # Telegram is excluded by policy: the stage never runs and is marked `skipped`.
+            self.assertEqual(process_one(self.store)['status'], 'skipped')
             send.assert_not_called()
         self.assertEqual(self.store.get(tg)['route'], 'REVIEW')
         self.add('cons', 'Консультация по 1С', 'Нужна консультация по настройке без кода')
@@ -206,7 +223,9 @@ class RC2Tests(unittest.TestCase):
         self.assertIsNone(process_one(self.store))
         self.assertEqual(self.store.upsert(dict(priced, description='Добавить две колонки'), auto_pipeline=True), (lead, 'updated'))
         current = self.store.get(lead)
-        self.assertEqual((current['qualification'], current['dossier'], current['effective_task_type']), ({}, {}, ''))
+        self.assertEqual((current['qualification'], current['dossier']), ({}, {}))
+        # Model verdicts were cleared; the labelled text rule still recognises the work kind.
+        self.assertEqual((current['effective_task_type'], current['task_kind_source']), ('development', 'rule'))
         self.assertEqual(current['content_revision'], original['content_revision'] + 1)
         self.assertEqual((self.store.jobs()[0]['stage'], self.store.jobs()[0]['status']), ('qualify', 'queued'))
         self.assertEqual(len(self.store.versions(lead)['publication_versions']), 3)

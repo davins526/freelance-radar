@@ -3,37 +3,65 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from radar import crm, dedup, background
 from radar.search import PROJECT_FORMAT, SMALL_PROJECT
-from radar.sources import canonical_link, telegram_lead
-from radar.settings import flag, number
+from radar.sources import URL_MIRROR_SOURCES, canonical_link, telegram_lead
+from radar.settings import flag, number, cloud_allowed
+from radar.ai import cloud_configuration
 from radar.dossier import commercial
-from radar.intake import rank_tier
-from radar.qualification import VERSION as JEV_VERSION
+from radar import taskkind
+from radar import scoring, intake
 
 JSON_OBJECTS = ('ai_analysis', 'qualification', 'dossier', 'intake',
                 'commercial_classification', 'priorities', 'validation')
-JSON_FIELDS = ('config_names', 'reasons', 'risks', 'questions', *JSON_OBJECTS)
+JSON_FIELDS = ('config_names', 'reasons', 'risks', 'questions', 'rank_factors', *JSON_OBJECTS)
 JOB_TIMEOUT = '-10 minutes'
 EFFECTIVE_ROUTE = "COALESCE(NULLIF(manual_route,''),route)"
 WORK_MODES = {'dev': 'development', 'cons': 'consultation'}
-JEV_TASK_KINDS = {kind: 'development' for kind in ('report', 'processing', 'integration', 'export',
-                                                   'import_data', 'print_form', 'fix', 'development', 'setup')}
-JEV_TASK_KINDS['consultation'] = 'consultation'
-_TASK_CASE = ' '.join(f"WHEN '{category}' THEN '{kind}'" for category, kind in JEV_TASK_KINDS.items())
+JEV_TASK_KINDS = taskkind.JEV_TASK_KINDS
 _DEEP_TASKS = ('development', 'consultation', 'other', 'unclear')
 _DEEP_KIND = "CASE WHEN json_valid(dossier) THEN json_extract(dossier, '$.task_category') END"
-_LEGACY_CATEGORY = ("CASE WHEN json_valid(qualification) THEN CASE WHEN "
-                     f"COALESCE(json_extract(qualification, '$.schema_version'),'')<>'{JEV_VERSION}' "
-                     "THEN json_extract(qualification, '$.value.category') END END")
-TASK_KIND = (f"CASE {_DEEP_KIND} " + ' '.join(f"WHEN '{kind}' THEN '{kind}'" for kind in _DEEP_TASKS) +
-             f" ELSE CASE {_LEGACY_CATEGORY} " + _TASK_CASE + ' ELSE task_type END END')
+TASK_KIND = taskkind.TASK_KIND_SQL
+MODEL_TASK_KIND = taskkind.MODEL_TASK_KIND_SQL
 NO_SIGNAL = "CASE WHEN json_valid(intake) THEN json_extract(intake,'$.decision') END"
+# Columns written by the explainable ranking (radar/scoring.py). Additive only: an old
+# database keeps every row and simply gets the columns filled on the next open.
+RANK_COLUMNS = {'rank_score': 'REAL', 'rank_gate': "TEXT NOT NULL DEFAULT ''",
+                'rank_explanation': "TEXT NOT NULL DEFAULT ''",
+                'rank_version': "TEXT NOT NULL DEFAULT ''",
+                'rank_factors': "TEXT NOT NULL DEFAULT '[]'",
+                'ranked_at': "TEXT NOT NULL DEFAULT ''"}
+RANK_REFRESH_MINUTES = 15
+# How a CRM action maps onto the ranking outcome that the calibration reads.
+STATUS_OUTCOMES = {'applied': 'outreach', 'contacted': 'customer_replied',
+                   'failed_interview': 'customer_replied', 'client': 'taken_to_work',
+                   'no_response': 'no_response', 'rejected': 'rejected'}
+INTERACTION_OUTCOMES = {'proposal': 'outreach', 'message': 'customer_replied',
+                        'email': 'customer_replied', 'call': 'customer_replied',
+                        'meeting': 'customer_replied'}
+COMMERCIAL_OUTCOMES = {'sent': 'outreach', 'response': 'customer_replied', 'won': 'taken_to_work'}
+
+
+def qualification_ready(lead):
+    """True when the current configuration can actually run the ``qualify`` stage.
+
+    Mirrors the guard in ``pipeline.qualify``. A stage that was skipped by configuration
+    is only re-queued when the configuration that skipped it has changed — otherwise every
+    poll would re-create the same stub and flood the queue with events.
+    """
+    row = lead if isinstance(lead, dict) else dict(lead)
+    return cloud_allowed(row) and flag('RADAR_JEV_ENABLED') and bool(cloud_configuration()[1])
+
 
 class Store:
+    # The preview account opens the database with ``query_only``; every write path checks
+    # this flag instead of discovering the restriction through an sqlite error.
+    read_only = False
+
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -88,6 +116,184 @@ class Store:
                 id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
                 kind TEXT NOT NULL, rub_minor INTEGER, minutes INTEGER, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )''')
+            self._setup_ranking(con)
+
+    # ------------------------------------------------------------------
+    # Explainable ranking: schema, scoring, exposure and outcome trail
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _setup_ranking(con):
+        """Add the ranking columns/tables and fill them, without touching existing rows."""
+        columns = {r[1] for r in con.execute('PRAGMA table_info(leads)')}
+        for field, definition in RANK_COLUMNS.items():
+            if field not in columns:
+                con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
+        con.execute('''CREATE TABLE IF NOT EXISTS ranking_weights (
+            version TEXT PRIMARY KEY, weights TEXT NOT NULL, risk_max INTEGER NOT NULL DEFAULT 20,
+            metrics TEXT NOT NULL DEFAULT '{}', source TEXT NOT NULL DEFAULT 'config',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )''')
+        # Which leads the feed actually showed, once per weights version: without this the
+        # outcome calibration cannot separate «not clicked» from «never displayed».
+        con.execute('''CREATE TABLE IF NOT EXISTS ranking_exposures (
+            lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
+            version TEXT NOT NULL, position INTEGER NOT NULL,
+            seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(lead_id, version)
+        )''')
+        con.execute('CREATE INDEX IF NOT EXISTS idx_leads_rank ON leads(rank_gate, rank_score DESC)')
+        current = scoring.weights()
+        label = scoring.version_label(current)
+        con.execute('INSERT OR IGNORE INTO ranking_weights(version,weights,risk_max,source) VALUES(?,?,?,?)',
+                    (label, json.dumps(current, sort_keys=True), scoring.risk_max(), 'config'))
+        stale = con.execute('SELECT COUNT(*) FROM leads WHERE COALESCE(rank_version,\'\')<>?',
+                            (label,)).fetchone()[0]
+        if stale:
+            # The rules revision changed: stored intake verdicts may be stale as well.
+            Store.refresh_intake(con)
+            Store.rescore(con, current=current)
+
+    @staticmethod
+    def rescore(con, now=None, current=None, rows=None):
+        """(Re)compute the stored score for every lead, or for the given rows."""
+        current = current or scoring.weights()
+        label = scoring.version_label(current)
+        stamp = crm.utcnow()
+        if rows is None:
+            rows = [dict(row) for row in con.execute('SELECT * FROM leads')]
+        for row in rows:
+            evaluation = scoring.evaluate(row, now=now, current=current)
+            con.execute('''UPDATE leads SET rank_score=?,rank_gate=?,rank_explanation=?,
+                           rank_version=?,rank_factors=?,ranked_at=? WHERE id=?''',
+                        (evaluation['score'], evaluation['gate'], evaluation['explanation'],
+                         label, json.dumps(evaluation['factors'], ensure_ascii=False),
+                         stamp, row['id']))
+        return len(rows)
+
+    @staticmethod
+    def refresh_intake(con, rows=None):
+        """Re-open the `no_signal` decision when the intake rule now sees a signal.
+
+        The decision is written at collection time and never revisited, so a rule fix (the
+        1C-exchange origin in QA D-4) left already-collected leads hidden although scoring
+        passed them. Only a stored `no_signal` is repaired, and only when a signal is now
+        present: the lead becomes eligible for the quota/model stage instead of being
+        asserted as «no signal». Idempotent: a second run changes nothing.
+        """
+        if rows is None:
+            rows = [dict(row) for row in con.execute('SELECT * FROM leads')]
+        changed = 0
+        for row in rows:
+            stored = row.get('intake')
+            if isinstance(stored, str):
+                try:
+                    stored = json.loads(stored)
+                except ValueError:
+                    stored = {}
+            if not isinstance(stored, dict):
+                stored = {}
+            if stored.get('decision') != 'no_signal':
+                continue
+            hint = intake.signals(row.get('title') or '', row.get('description') or '',
+                                  row.get('source') or '', row.get('url') or '')
+            if hint['priority'] <= 0:
+                continue
+            reasons = list(dict.fromkeys([*(stored.get('reasons') or []), *hint['reasons']]))
+            payload = {**stored, 'priority': hint['priority'], 'reasons': reasons,
+                       'offer': hint['offer'], 'decision': 'scan_quota'}
+            con.execute('UPDATE leads SET intake=? WHERE id=?',
+                        (json.dumps(payload, ensure_ascii=False), row['id']))
+            changed += 1
+        return changed
+
+    def _maybe_rescore(self, con):
+        """Freshness decays with time, so a score older than the refresh window is redone."""
+        if self.read_only:
+            return 0
+        row = con.execute('SELECT MAX(ranked_at) FROM leads').fetchone()
+        newest = row[0] if row else None
+        label = scoring.version_label()
+        stale = con.execute('SELECT COUNT(*) FROM leads WHERE COALESCE(rank_version,\'\')<>?',
+                            (label,)).fetchone()[0]
+        if stale:
+            # A new rules revision also means the stored intake verdicts may be stale.
+            Store.refresh_intake(con)
+            return Store.rescore(con)
+        if not newest:
+            return 0
+        try:
+            seen = datetime.fromisoformat(str(newest).replace('Z', '+00:00'))
+        except ValueError:
+            return Store.rescore(con)
+        if seen.tzinfo is None:
+            seen = seen.replace(tzinfo=timezone.utc)
+        if (datetime.now(timezone.utc) - seen).total_seconds() > RANK_REFRESH_MINUTES * 60:
+            return Store.rescore(con)
+        return 0
+
+    def record_exposures(self, items, limit=10):
+        """Remember the top of the feed once per weights version; returns newly recorded."""
+        if not items or self.read_only:
+            return 0
+        label = scoring.version_label()
+        added = 0
+        with self.connect() as con:
+            for position, lead in enumerate(items[:limit], 1):
+                cur = con.execute('INSERT OR IGNORE INTO ranking_exposures(lead_id,version,position) '
+                                  'VALUES(?,?,?)', (int(lead['id']), label, position))
+                if cur.rowcount:
+                    crm.add_event(con, int(lead['id']), 'rank_top10_shown',
+                                  {'version': label, 'position': position,
+                                   'score': lead.get('rank_score')})
+                    added += 1
+        return added
+
+    @staticmethod
+    def _record_outcome(con, lead_id, outcome, source):
+        """One durable event per outcome, carrying the score that was live at the time."""
+        if not outcome:
+            return
+        row = con.execute('SELECT rank_score,rank_version,rank_gate FROM leads WHERE id=?',
+                          (lead_id,)).fetchone()
+        if not row:
+            return
+        crm.add_event(con, lead_id, 'rank_outcome',
+                      {'outcome': outcome, 'source': source, 'score': row['rank_score'],
+                       'version': row['rank_version'], 'gate': row['rank_gate'] or ''})
+
+    def ranking_info(self):
+        """State of the ranking for the interface: weights, distribution, gates, outcomes."""
+        current = scoring.weights()
+        label = scoring.version_label(current)
+        with self.connect() as con:
+            self._maybe_rescore(con)
+            scores = [row[0] for row in con.execute(
+                'SELECT rank_score FROM leads WHERE rank_score IS NOT NULL ORDER BY rank_score')]
+            gates = dict(con.execute(
+                "SELECT rank_gate,COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')<>'' GROUP BY 1"))
+            total = con.execute('SELECT COUNT(*) FROM leads').fetchone()[0]
+            outcomes = dict(con.execute('''SELECT json_extract(details,'$.outcome'),COUNT(DISTINCT lead_id)
+                FROM lead_events WHERE type='rank_outcome' GROUP BY 1'''))
+            exposures = con.execute('SELECT COUNT(*) FROM ranking_exposures WHERE version=?',
+                                    (label,)).fetchone()[0]
+            history = [{'version': row['version'], 'weights': json.loads(row['weights']),
+                        'risk_max': row['risk_max'], 'metrics': json.loads(row['metrics']),
+                        'source': row['source'], 'created_at': row['created_at']}
+                       for row in con.execute('SELECT * FROM ranking_weights ORDER BY created_at DESC LIMIT 20')]
+        def quantile(part):
+            return scores[min(len(scores) - 1, int(len(scores) * part))] if scores else None
+        answered = sum(count for outcome, count in outcomes.items()
+                       if outcome in ('outreach', 'customer_replied', 'taken_to_work'))
+        return {
+            'version': label, 'formula': scoring.VERSION, 'weights': current,
+            'risk_max': scoring.risk_max(), 'weights_history': history,
+            'total': total, 'gated': sum(gates.values()),
+            'gates': {code: {'label': scoring.GATES.get(code, code), 'count': count}
+                      for code, count in gates.items()},
+            'distribution': {'min': scores[0] if scores else None, 'p50': quantile(.5),
+                             'p90': quantile(.9), 'max': scores[-1] if scores else None},
+            'exposures': exposures, 'outcomes': outcomes,
+            'calibration': {'samples': answered, 'need': 100, 'ready': answered >= 100},
+        }
 
     @staticmethod
     def unpack(row: sqlite3.Row | None):
@@ -109,15 +315,20 @@ class Store:
         out['description_excerpt'] = bool(out.get('description_excerpt'))
         out['automatic_route'] = out['route']
         out['route'] = out['manual_route'] or out['route']
+        # The stored explanation travels with the row, so the interface never has to
+        # recompute (or guess) why a position was assigned.
+        out['ranking'] = {
+            'version': out.get('rank_version') or '', 'score': out.get('rank_score'),
+            'gate': out.get('rank_gate') or '',
+            'gate_label': scoring.GATES.get(out.get('rank_gate') or '', ''),
+            'explanation': out.get('rank_explanation') or '',
+            'factors': out.get('rank_factors') or [], 'ranked_at': out.get('ranked_at') or '',
+        }
         qualification = out['qualification'] if isinstance(out['qualification'], dict) else {}
-        qualified = qualification.get('value') if qualification.get('schema_version') != JEV_VERSION else None
-        deep_category = out['dossier'].get('task_category') if isinstance(out['dossier'], dict) else None
-        category = qualified.get('category') if isinstance(qualified, dict) else None
-        if deep_category in _DEEP_TASKS:
-            out['effective_task_type'] = deep_category
-        else:
-            out['effective_task_type'] = (JEV_TASK_KINDS.get(category, out['task_type'])
-                                          if isinstance(category, str) else out['task_type'])
+        # One shared resolver for the API payload and the SQL filters (see radar/taskkind.py).
+        out['effective_task_type'], out['task_kind_source'] = taskkind.resolve(
+            out['dossier'], qualification, out['task_type'], out['title'], out['description'],
+            demo=bool(out.get('demo')))
         if out['route'] or out['dossier']:
             out['commercial'] = commercial(out)
         return out
@@ -150,13 +361,17 @@ class Store:
                                (lead['source'],lead['external_id'])).fetchone()
             manual = lead['external_id'].startswith('manual-')
             url = canonical_link(lead.get('url'))
+            # An aggregator publishes the same order under its own id and a link to the
+            # original board: openradar already holds 11 Kwork projects. For these sources
+            # a canonical-link match is the same order, so the row is an alias, not a copy.
+            mirror = manual or lead['source'] in URL_MIRROR_SOURCES
             if prev is None and url and not lead.get('demo'):
                 con.create_function('canonical_link', 1, canonical_link, deterministic=True)
                 prev = con.execute('''SELECT *
                     FROM leads WHERE demo=0 AND url<>'' AND canonical_link(url)=?
                     AND (? OR source='openradar' OR external_id LIKE 'manual-%')
                     ORDER BY (source='openradar' OR external_id LIKE 'manual-%'),id LIMIT 1''',
-                    (url, manual or lead['source'] == 'openradar')).fetchone()
+                    (url, mirror)).fetchone()
             if prev is not None and excerpt and not prev['description_excerpt']:
                 self._record_alias(con, lead, prev['id'])
                 con.execute('UPDATE leads SET last_seen=CURRENT_TIMESTAMP WHERE id=?', (prev['id'],))
@@ -166,7 +381,7 @@ class Store:
                     enqueue(prev['id'])
                 return int(prev['id']), 'existing'
             same_identity = prev is None or (prev['source'], prev['external_id']) == (lead['source'], lead['external_id'])
-            if not same_identity and (manual or lead['source'] == 'openradar'):
+            if not same_identity and mirror:
                 self._record_alias(con, lead, prev['id'])
                 con.execute('UPDATE leads SET last_seen=CURRENT_TIMESTAMP WHERE id=?', (prev['id'],))
                 if classify:
@@ -229,6 +444,9 @@ class Store:
                 con.execute('UPDATE leads SET intake=? WHERE id=?', (json.dumps(lead['intake'], ensure_ascii=False), lead_id))
             if auto_pipeline:
                 enqueue(lead_id)
+            # The new row is scored immediately: the feed must never wait for a full pass.
+            self.rescore(con, rows=[dict(con.execute('SELECT * FROM leads WHERE id=?',
+                                                    (lead_id,)).fetchone())])
         return lead_id, outcome
 
     @staticmethod
@@ -280,14 +498,20 @@ class Store:
     @staticmethod
     def _lead_filter(search='', status='all', config='all', only_fav=False, *, source='all', project_only=False,
                      small_only=False, format_filter='', task_type='all', work_mode='all', route=None,
-                     include_duplicates=True, live_only=False):
+                     include_duplicates=True, live_only=False, gate=''):
         conditions=[]; args=[]
         if route in ('KEEP', 'REVIEW', 'REJECT'):
             conditions.append(f'{EFFECTIVE_ROUTE}=?'); args.append(route)
         elif route == 'intake':
             conditions.append(f"{NO_SIGNAL}='no_signal'")
+        elif route == 'audit':
+            # Everything the hard gates kept out of the feed, with the reason preserved.
+            conditions.append("COALESCE(rank_gate,'')<>''")
+            if gate:
+                conditions.append('rank_gate=?'); args.append(gate)
         elif route == 'feed':
             conditions.append(f"{EFFECTIVE_ROUTE}<>'REJECT'")
+            conditions.append("COALESCE(rank_gate,'')=''")
             if flag('RADAR_MVP_ENABLED'):
                 conditions.append(f"(COALESCE({NO_SIGNAL},'')<>'no_signal' OR {EFFECTIVE_ROUTE}<>'')")
         if not include_duplicates and source == 'all':
@@ -305,7 +529,10 @@ class Store:
         if status in crm.STATUSES:
             conditions.append('status=?');args.append(status)
         elif status == 'promising':
-            conditions.append(f"({EFFECTIVE_ROUTE}='KEEP' OR ({EFFECTIVE_ROUTE}='' AND score>=60))")
+            # «Перспективные» follows the explainable score, not the old heuristic, and never
+            # includes a lead the hard gates kept out of the feed.
+            conditions.append(f"COALESCE(rank_gate,'')='' AND ({EFFECTIVE_ROUTE}='KEEP' "
+                              f"OR COALESCE(rank_score,score)>=60)")
         elif status == 'contacts':
             conditions.append("(status IN ('contacted','client','failed_interview','no_response','applied') OR EXISTS ("
                               "SELECT 1 FROM interactions WHERE lead_id=leads.id AND kind<>'note'))")
@@ -313,7 +540,9 @@ class Store:
             conditions.append("EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(COALESCE(verified_configs,config_names)) THEN COALESCE(verified_configs,config_names) ELSE '[]' END) WHERE value=?)")
             args.append(config)
         if task_type != 'all':
-            conditions.append(f"({TASK_KIND})=?" if task_type != 'pending' else f"({TASK_KIND}) IN ('','unclear')")
+            # `pending` means "no model verdict yet", so the local rule is excluded there.
+            conditions.append(f"({MODEL_TASK_KIND}) IN ('','unclear')" if task_type == 'pending'
+                              else f"({TASK_KIND})=?")
             if task_type != 'pending':
                 args.append(task_type)
         if work_mode != 'all':
@@ -339,33 +568,47 @@ class Store:
     @staticmethod
     def _fold(con):
         con.create_function('fold', 1, lambda value: value.casefold().replace('ё', 'е'))
+        # Registered on every connection: the SQL filters and Store.unpack must agree.
+        con.create_function('task_kind', 7, taskkind.sql, deterministic=True)
 
     def feed_counts(self, status='all', work_mode='all', **filters):
         where, args = self._lead_filter(status=status, **filters)
         summary_where, summary_args = self._lead_filter(work_mode=work_mode, **filters)
+        # Under the «Без оценки ИИ» filter the response is a model-verdict view, so the mode
+        # counters must not claim rows whose type comes from the local rule (QA L1).
+        kind_sql = MODEL_TASK_KIND if filters.get('task_type') == 'pending' else TASK_KIND
+        # Leads whose work kind comes from the local rule are reported separately, never
+        # mixed into a count that the interface presents as a model verdict.
+        rule_where = (where + ' AND ' if where else ' WHERE ') + f"({MODEL_TASK_KIND})=''"
         with self.connect() as con:
             self._fold(con)
-            modes = dict(con.execute(f'SELECT ({TASK_KIND}),COUNT(*) FROM leads{where} GROUP BY 1', args).fetchall())
-            row = con.execute(f'''SELECT COUNT(*) total, COALESCE(SUM({EFFECTIVE_ROUTE}='KEEP' OR
-                ({EFFECTIVE_ROUTE}='' AND score>=60)),0) promising,
+            modes = dict(con.execute(f'SELECT ({kind_sql}),COUNT(*) FROM leads{where} GROUP BY 1', args).fetchall())
+            preliminary = dict(con.execute(
+                f'SELECT ({kind_sql}),COUNT(*) FROM leads{rule_where} GROUP BY 1', args).fetchall())
+            row = con.execute(f'''SELECT COUNT(*) total, COALESCE(SUM(COALESCE(rank_gate,'')='' AND
+                ({EFFECTIVE_ROUTE}='KEEP' OR COALESCE(rank_score,score)>=60)),0) promising,
                 COALESCE(SUM(project_type=?),0) projects, COALESCE(SUM(demo=1),0) demo
                 FROM leads{summary_where}''', (PROJECT_FORMAT, *summary_args)).fetchone()
         counts = {name: modes.get(kind, 0) for name, kind in WORK_MODES.items()}
-        return {**dict(row), 'modes': counts, 'matched': counts[work_mode] if work_mode != 'all' else sum(modes.values())}
+        return {**dict(row), 'modes': counts,
+                'modes_preliminary': {name: preliminary.get(kind, 0) for name, kind in WORK_MODES.items()},
+                'matched': counts[work_mode] if work_mode != 'all' else sum(modes.values())}
 
     def list(self, search='', status='all', config='all', sort='score', only_fav=False, *, limit=500, offset=0, **filters):
         where, args = self._lead_filter(search, status, config, only_fav, **filters)
         published = "julianday(CASE WHEN substr(published_at,-5,1) IN ('+','-') THEN substr(published_at,1,length(published_at)-2)||':'||substr(published_at,-2) ELSE published_at END)"
-        order = {'score': 'COALESCE(commercial_rank,score) DESC,id DESC', 'newest': f'{published} DESC,id DESC',
-                 'oldest': f'{published} IS NULL,{published},id'}.get(sort, 'score DESC,id DESC')
+        # Deterministic feed order: gate, explainable score, then freshness, then budget.
+        # The previous heuristic `score` remains the fallback for rows scored by an older
+        # database that has not been rescored yet.
+        ranked = (f"CASE WHEN COALESCE(rank_gate,'')='' THEN 0 ELSE 1 END,"
+                  f"COALESCE(rank_score,score) DESC,{published} DESC,"
+                  f"COALESCE(salary_to,salary_from,0) DESC,COALESCE(commercial_rank,-1) DESC,id DESC")
+        order = {'score': ranked, 'newest': f'{published} DESC,id DESC',
+                 'oldest': f'{published} IS NULL,{published},id'}.get(sort, ranked)
         with self.connect() as con:
             self._fold(con)
-            if sort == 'score' and flag('RADAR_MVP_ENABLED'):
-                con.create_function('rank_tier', 8, rank_tier, deterministic=True)
-                deep_rec = "CASE WHEN json_valid(dossier) THEN json_extract(dossier, '$.recommendation') END"
-                one_c = "CASE WHEN json_valid(qualification) THEN json_extract(qualification, '$.value.one_c') END"
-                order = (f"rank_tier(title,description,source,{EFFECTIVE_ROUTE},{_DEEP_KIND},{deep_rec},{one_c},score) DESC,"
-                         f"CASE WHEN {_DEEP_KIND} IS NOT NULL THEN COALESCE(commercial_rank,score) ELSE score END DESC,{published} DESC,id DESC")
+            if sort == 'score':
+                self._maybe_rescore(con)
             rows=con.execute('SELECT * FROM leads'+where+
                              ' ORDER BY '+order+' LIMIT ? OFFSET ?', (*args, -1 if limit is None else limit, offset)).fetchall()
         return [self.unpack(r) for r in rows]
@@ -412,6 +655,9 @@ class Store:
             con.execute(f'UPDATE leads SET {field}=? WHERE id=?',(value,lead_id))
             crm.add_event(con,lead_id,'status_changed' if field=='status' else 'favorite_changed',
                           {'old':old[field],'new':value},'user')
+            if field == 'status':
+                # A status change is the strongest outcome signal the CRM records.
+                self._record_outcome(con, lead_id, STATUS_OUTCOMES.get(value, ''), 'status')
             return True
 
     @staticmethod
@@ -549,6 +795,7 @@ class Store:
             cur=con.execute('INSERT INTO interactions(lead_id,kind,note) VALUES(?,?,?)',
                             (lead_id,kind,note.strip()))
             crm.add_event(con,lead_id,'interaction_added',{'kind':kind,'note':note.strip()[:500]},'user')
+            self._record_outcome(con, lead_id, INTERACTION_OUTCOMES.get(kind, ''), 'interaction')
             return int(cur.lastrowid)
 
     def history(self,lead_id):
@@ -571,6 +818,7 @@ class Store:
             cur = con.execute('INSERT INTO commercial_events(lead_id,kind,rub_minor,minutes) VALUES(?,?,?,?)',
                               (lead_id,kind,rub_minor,minutes))
             crm.add_event(con,lead_id,'commercial_'+kind,{'rub_minor':rub_minor,'minutes':minutes},'user')
+            self._record_outcome(con, lead_id, COMMERCIAL_OUTCOMES.get(kind, ''), 'commercial')
             return cur.lastrowid
 
     def outcome_summary(self):
@@ -657,15 +905,47 @@ class Store:
             version += ':'+uuid4().hex
         else:
             previous=con.execute('''SELECT id,status FROM processing_jobs WHERE lead_id=? AND stage=?
-                AND (version_key=? OR version_key LIKE ?) ORDER BY id DESC LIMIT 1''',
+                AND status<>'skipped' AND (version_key=? OR version_key LIKE ?)
+                ORDER BY id DESC LIMIT 1''',
                 (lead_id,stage,version,version+':%')).fetchone()
             if previous:
                 return {**dict(previous),'created':False}
+            # A stage skipped by configuration is not a result: once the configuration allows
+            # work, the same job is re-queued without `force` and without touching the DB by hand.
+            skipped=con.execute('''SELECT id,status FROM processing_jobs WHERE lead_id=? AND stage=?
+                AND status='skipped' AND (version_key=? OR version_key LIKE ?)
+                ORDER BY id DESC LIMIT 1''',
+                (lead_id,stage,version,version+':%')).fetchone()
+            if skipped:
+                if stage == 'qualify' and not qualification_ready(lead):
+                    return {**dict(skipped),'created':False}
+                con.execute('''UPDATE processing_jobs SET status='queued',attempts=0,error='',
+                    started_at=NULL,finished_at=NULL,available_at=NULL WHERE id=?''',(skipped['id'],))
+                con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?",(lead_id,))
+                crm.add_event(con,lead_id,'pipeline_queued',{'job_id':int(skipped['id']),'requeued':'skipped'})
+                return {'id':int(skipped['id']),'status':'queued','created':True}
         job=crm.add_job(con,lead_id,stage,version)
         if job['created']:
             con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?",(lead_id,))
             crm.add_event(con,lead_id,'pipeline_queued',{'job_id':job['id']})
         return job
+
+    def queue_skipped_pipeline(self):
+        """Re-queue every lead whose latest qualify job was skipped by configuration.
+
+        Used after `RADAR_CLOUD_SOURCES`/`RADAR_JEV_ENABLED` change, so the operator does not
+        have to open 41 cards one by one or edit the database.
+        """
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            rows = con.execute('''SELECT j.lead_id FROM processing_jobs j WHERE j.stage='qualify'
+                AND j.status='skipped' AND j.id=(SELECT MAX(k.id) FROM processing_jobs k
+                    WHERE k.lead_id=j.lead_id AND k.stage='qualify')''').fetchall()
+            queued = 0
+            for row in rows:
+                if (self._queue_pipeline(con, row['lead_id']) or {}).get('created'):
+                    queued += 1
+            return {'skipped': len(rows), 'queued': queued}
 
     def jobs(self,limit=50):
         with self.connect() as con:
@@ -676,8 +956,13 @@ class Store:
             row=con.execute('SELECT * FROM processing_jobs WHERE id=?',(job_id,)).fetchone()
             return dict(row) if row else None
 
-    def claim_next(self, priority=(), stages=None):
-        """Claim the next queued job; priority lead ids and a stage allowlist are optional."""
+    def claim_next(self, priority=(), stages=None, lead_ids=None):
+        """Claim the next queued job; priority lead ids and allowlists are optional.
+
+        ``lead_ids`` scopes the run to a curated set (a pilot batch): jobs of every other
+        lead stay queued and are not claimed, so a scoped run cannot spend budget on
+        leads the operator did not select.
+        """
         # Recover jobs left running after a process crash, then claim atomically.
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
@@ -694,6 +979,12 @@ class Store:
             if stages:
                 where += ' AND stage IN (%s)' % ','.join('?' for _ in stages)
                 args += tuple(stages)
+            if lead_ids is not None:
+                ids = tuple(int(item) for item in lead_ids)
+                if not ids:
+                    return None
+                where += ' AND lead_id IN (%s)' % ','.join('?' for _ in ids)
+                args += ids
             if priority:
                 cases = ' '.join('WHEN ? THEN %d' % index for index in range(len(priority)))
                 order = 'CASE lead_id %s ELSE %d END, id' % (cases, len(priority))
@@ -707,7 +998,7 @@ class Store:
                 con.execute("UPDATE leads SET pipeline_state='processing' WHERE id=?",(row['lead_id'],))
             return dict(claimed)
 
-    def finish_job(self,job,success,error='',result=None,retry_delay=None):
+    def finish_job(self,job,success,error='',result=None,retry_delay=None,skipped=False):
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
             active=con.execute('''SELECT 1 FROM processing_jobs WHERE id=? AND lead_id=?
@@ -717,7 +1008,11 @@ class Store:
                 return 'superseded'
             lead=dict(con.execute('SELECT * FROM leads WHERE id=?',(job['lead_id'],)).fetchone())
             is_current=crm.matches_version(job['version_key'],lead)
-            status=('completed' if success else 'failed') if is_current else 'skipped_stale'
+            # `skipped` is terminal for this version: the stage was not executed by configuration,
+            # so the row must not count as a completed qualification.
+            status=('skipped' if skipped else 'completed') if success else 'failed'
+            if not is_current:
+                status = 'skipped_stale'
             if status == 'failed' and retry_delay is not None and job['attempts'] <= number('RADAR_MAX_RETRIES', 2, 0, 5):
                 con.execute("UPDATE processing_jobs SET status='queued',started_at=NULL,error=?,available_at=datetime('now',?) WHERE id=?",
                             (error[:200], f'+{retry_delay} seconds', job['id']))
@@ -725,7 +1020,7 @@ class Store:
                     con.execute("UPDATE leads SET pipeline_state='queued' WHERE id=?", (job['lead_id'],))
                 crm.add_event(con, job['lead_id'], 'job_retry_scheduled', {'stage':job['stage'], 'delay':retry_delay})
                 return 'retry_scheduled'
-            if status=='completed':
+            if status in ('completed','skipped'):
                 if job['stage']=='classify':
                     con.execute('UPDATE leads SET task_type=?, verified_configs=? WHERE id=?',
                                 (result['task_type'], json.dumps(result['configs'], ensure_ascii=False), job['lead_id']))
@@ -785,6 +1080,9 @@ class Store:
             con.execute('BEGIN IMMEDIATE')
             row=con.execute('SELECT * FROM processing_jobs WHERE id=?',(job_id,)).fetchone()
             if not row:return None
+            if row['status']=='skipped':
+                raise ValueError('Задача пропущена по настройке: повторы для неё не нужны, '
+                                 'запустите обработку заново')
             if row['status']!='failed':
                 raise ValueError('Повторить можно только неудачную задачу')
             lead=con.execute('SELECT * FROM leads WHERE id=?',(row['lead_id'],)).fetchone()
@@ -927,7 +1225,7 @@ class Store:
 
     def stats(self):
         with self.connect() as con:
-            row=con.execute(f'''SELECT COUNT(*) total, SUM(CASE WHEN {EFFECTIVE_ROUTE}='KEEP' OR ({EFFECTIVE_ROUTE}='' AND score>=60) THEN 1 ELSE 0 END) promising,
+            row=con.execute(f'''SELECT COUNT(*) total, SUM(CASE WHEN COALESCE(rank_gate,'')='' AND ({EFFECTIVE_ROUTE}='KEEP' OR COALESCE(rank_score,score)>=60) THEN 1 ELSE 0 END) promising,
                 SUM(CASE WHEN project_type='Проект / частичная' THEN 1 ELSE 0 END) projects,
                 SUM(CASE WHEN favorite=1 THEN 1 ELSE 0 END) favorites,
                 SUM(CASE WHEN demo=1 THEN 1 ELSE 0 END) demo,

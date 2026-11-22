@@ -9,6 +9,7 @@ import os
 import re
 import threading
 import webbrowser
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -24,15 +25,16 @@ from radar.search import DEFAULT_FL_FILTERS, build_query, text_matcher
 from radar.storage import Store, WORK_MODES
 from radar.crm import STATUSES as CRM_STATUSES, version_key
 from radar.pipeline import process_batch, process_one
-from radar.settings import flag, cloud_allowed, number
+from radar.settings import flag, cloud_allowed, number, database_path
 from radar.intake import describe as describe_intake
 from radar import background, consultant
+from radar import scoring
 from radar.transport import ProviderError
 
 ROOT = Path(__file__).resolve().parent
 STATUSES = set(CRM_STATUSES)
 APP_NAME = 'Radar Project'
-VERSION = '0.5.1'
+VERSION = '0.5.2'
 
 
 def load_env(path: Path):
@@ -51,27 +53,77 @@ def load_env(path: Path):
         os.environ.setdefault(key, value)
 
 
-def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=None, quota=None):
+class ScanBudget:
+    """Run-wide ceiling on *new* leads, shared by every source of one scan.
+
+    A per-source quota is not enough: five profile sources at 60 each can add 300 leads
+    in a single click. The operator's rule is «no more than N new leads per run», so the
+    budget is reserved before an insert and released when the row turned out to be a
+    repeat. A slot is never double-counted, even when sources finish in parallel.
+    """
+
+    def __init__(self, limit):
+        self.limit = max(0, int(limit))
+        self.reserved = 0
+        self._lock = threading.Lock()
+
+    def reserve(self):
+        with self._lock:
+            if self.reserved >= self.limit:
+                return False
+            self.reserved += 1
+            return True
+
+    def release(self):
+        with self._lock:
+            if self.reserved > 0:
+                self.reserved -= 1
+
+    def used(self):
+        with self._lock:
+            return self.reserved
+
+
+def scan_budget():
+    """``RADAR_SCAN_MAX_NEW`` — сколько новых лидов прогон может добавить всего."""
+    return ScanBudget(number('RADAR_SCAN_MAX_NEW', 60, 1, 500))
+
+
+def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=None, quota=None,
+              budget=None):
     if result is None:
         result = {'scanned': 0, 'added': 0, 'updated': 0, 'existing': 0}
     qualify = flag('RADAR_MVP_ENABLED')
     classify = not qualify and bool(cloud_configuration()[1])
-    def save(lead, enqueue, queued=None):
+    result.setdefault('skipped', 0)
+    def reserve():
+        """Слот прогона: бюджет считает строки, которые прогон добавляет в базу."""
+        return budget is None or budget.reserve()
+    def save(lead, enqueue, queued=None, reserved=False):
         arguments = {'classify': classify, 'auto_pipeline': enqueue}
         if queued is not None:
             arguments['queued'] = queued
         _, outcome = store.upsert(lead, **arguments)
         result['scanned'] += 1
         result[outcome] += 1
+        if reserved and budget is not None and outcome != 'added':
+            # Слот прогона занимает только новый лид: повтор уже известного не тратит бюджет.
+            budget.release()
         if on_progress:
             on_progress(result)
+    def skip():
+        # Сверх бюджета прогона лид не сохраняется: иначе ограничение «≤ N новых за прогон»
+        # обходилось бы аудитными строками. Он останется на площадке и придёт в следующий раз.
+        result['skipped'] += 1
     pending = []
     try:
         for lead in leads:
             if qualify and quota is not None and 'intake' in lead:
                 pending.append(lead)
+            elif reserve():
+                save(lead, auto_pipeline or qualify, reserved=budget is not None)
             else:
-                save(lead, auto_pipeline or qualify)
+                skip()
     finally:
         if pending:
             # The adapter window is bounded. Preserve a partially received window on source failure.
@@ -86,13 +138,20 @@ def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=Non
                 seen.add(identity)
                 hint = lead['intake']
                 permitted = hint['priority'] > 0 and slots < quota
+                reserved = reserve()
+                if not reserved:
+                    skip()
+                    continue
                 slots += int(permitted)
                 reason = 'candidate' if permitted else 'scan_quota' if hint['priority'] else 'no_signal'
                 lead = {**lead, 'intake': {**hint, 'decision': reason}}
                 if not permitted:
                     result['deferred' if hint['priority'] else 'no_signal'] += 1
-                save(lead, permitted, queued)
+                save(lead, permitted, queued, reserved)
             result['queued'] = len(queued)
+    if not result.get('skipped'):
+        # Форма ответа не меняется, когда бюджет прогона не исчерпан.
+        result.pop('skipped', None)
     return result
 
 
@@ -103,11 +162,12 @@ def search_sources(store, data, client_factory=None, *, on_progress=None):
         raise ValueError('Выберите хотя бы одну известную площадку')
     inputs = sources.search_inputs(data)
     selected = list(dict.fromkeys(selected))
+    budget = scan_budget()
     results = {}
     partial = {source:{'scanned':0, 'added':0, 'updated':0, 'existing':0} for source in selected}
     def consume(source, leads):
         return save_scan(store, leads, data.get('auto_pipeline') is True, result=partial[source], on_progress=on_progress,
-                         quota=inputs.limit)
+                         quota=sources.scan_quota(source, inputs.limit), budget=budget)
     for source, counts, error, delay in sources.collect_selected(selected, inputs, client_factory, consume):
         status = {'source': source}
         if error:
@@ -119,7 +179,45 @@ def search_sources(store, data, client_factory=None, *, on_progress=None):
         else:
             status.update(counts)
         results[source] = status
-    return {'items': [results[source] for source in selected]}
+    items = [results[source] for source in selected]
+    return {'items': items, 'new_leads': sum(item.get('added', 0) for item in items),
+            'budget': {'limit': budget.limit, 'used': budget.used()}}
+
+
+PENDING_KINDS = ('development', 'consultation', 'other', 'unclear')
+
+
+def project_pending(rows):
+    """Report only the model's own type under the «Без оценки ИИ» filter.
+
+    ``task_type`` is written by the classify/deep stages, so it is a model verdict; the
+    local text rule is not. Returning a rule-derived ``effective_task_type`` under a filter
+    that promises "no AI verdict" showed «Разработка ≈» chips on 48 of 60 rows (QA L1).
+    The projection is per-response: the same lead keeps its resolved type everywhere else.
+    """
+    for row in rows:
+        stored = row.get('task_type')
+        row['effective_task_type'] = stored if stored in PENDING_KINDS else ''
+        row['task_kind_source'] = 'stored' if stored in PENDING_KINDS else ''
+    return rows
+
+
+def runtime_warnings(store=None):
+    """Configuration states that make a working build look broken in the interface."""
+    from radar.settings import selected
+    warnings = []
+    if flag('RADAR_MVP_ENABLED'):
+        approved = set(selected('RADAR_CLOUD_SOURCES'))
+        scraped = set(sources.LABELS) - {'manual', 'telegram'}
+        if approved and not (approved & scraped):
+            warnings.append('В RADAR_CLOUD_SOURCES нет ни одной площадки: новые объявления '
+                            'попадут в REVIEW без квалификации и не получат тип задачи.')
+        if not selected('RADAR_POLL_SOURCES'):
+            warnings.append('RADAR_POLL_SOURCES пуст: плановый сбор выключен.')
+        if store is not None and store.count() == 0:
+            warnings.append('База пуста: выполните поиск по площадкам, включите RADAR_POLL_SOURCES '
+                            'или добавьте объявление вручную.')
+    return warnings
 
 
 def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=None):
@@ -173,7 +271,15 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             if path == '/api/health':
                 return self.respond({'ok': True, 'version': VERSION})
             if path == '/api/v1/runtime':
-                return self.respond({'mvp':flag('RADAR_MVP_ENABLED'), 'async_search':runtime is not None and flag('RADAR_MVP_ENABLED')})
+                from radar.settings import selected
+                from radar import quality
+                return self.respond({'mvp':flag('RADAR_MVP_ENABLED'), 'async_search':runtime is not None and flag('RADAR_MVP_ENABLED'),
+                                     'db_path': str(store.path), 'cloud_sources': list(selected('RADAR_CLOUD_SOURCES')),
+                                     'warnings': runtime_warnings(store),
+                                     'quality': quality.summary(store)})
+            if path == '/api/v1/quality':
+                from radar import quality
+                return self.respond(quality.report(store))
             if path == '/api/v1/scheduler':
                 if runtime is None:
                     from radar.schedule import ScheduleConfig
@@ -205,14 +311,18 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             if path == '/api/v1/docs':
                 return self.respond({'name':APP_NAME,'version':VERSION,
                   'routes':{'GET':['/api/v1/sources','/api/v1/leads','/api/v1/leads/{id}','/api/v1/leads/{id}/history',
-                                    '/api/v1/leads/{id}/intelligence','/api/v1/organizations/{id}','/api/v1/jobs','/api/v1/jobs/{id}'],
+                                    '/api/v1/leads/{id}/intelligence','/api/v1/organizations/{id}','/api/v1/jobs',
+                                    '/api/v1/jobs/{id}','/api/v1/ranking','/api/v1/quality'],
                             'POST':['/api/v1/import/search','/api/v1/import/hh','/api/v1/import/fl','/api/v1/leads/{id}/pipeline',
                                     '/api/v1/leads/{id}/consult',
-                                    '/api/v1/leads/{id}/interactions','/api/v1/jobs/run','/api/v1/jobs/{id}/retry'],
+                                    '/api/v1/leads/{id}/interactions','/api/v1/jobs/run','/api/v1/jobs/{id}/retry',
+                                    '/api/v1/pipeline/requeue-skipped'],
                             'PATCH':['/api/v1/leads/{id}','/api/v1/organizations/{id}']},
                   'notice':'Локальный REST API. Не публикуйте сервер без аутентификации.'})
             if path == '/api/v1/jobs':
                 return self.respond({'items':store.jobs()})
+            if path == '/api/v1/ranking':
+                return self.respond(store.ranking_info())
             if m := re.fullmatch(r'/api/v1/jobs/(\d+)',path):
                 result=store.job(int(m.group(1)))
                 return self.respond(result if result else {'error':'Задача не найдена'},200 if result else 404)
@@ -235,6 +345,13 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             if path == '/api/stats':
                 return self.respond(store.stats())
             if path in ('/api/leads', '/api/v1/leads'):
+                # An unknown parameter used to be ignored, so a typo (`?sourse=fl`) returned
+                # the whole feed and looked like a working filter (QA D-8).
+                known = {'limit', 'offset', 'project', 'task_type', 'work_mode', 'route', 'gate',
+                         'status', 'sort', 'q', 'config', 'fav', 'source', 'duplicates', 'counts'}
+                unknown = sorted(set(q) - known)
+                if unknown:
+                    return self.respond({'error': 'Неизвестный параметр запроса: ' + ', '.join(unknown)}, 400)
                 try:
                     limit = int(q.get('limit', ['500'])[0])
                     offset = int(q.get('offset', ['0'])[0])
@@ -247,17 +364,42 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 mode = q.get('work_mode', ['all'])[0]
                 if mode not in ('all', *WORK_MODES):
                     return self.respond({'error':'Неизвестный рабочий режим'},400)
+                route = q.get('route', ['feed'])[0]
+                # A mistyped route used to return the whole feed, which reads as a broken filter.
+                if route not in ('feed', 'KEEP', 'REVIEW', 'REJECT', 'intake', 'audit'):
+                    return self.respond({'error':'Неизвестный фильтр квалификации'},400)
+                gate = q.get('gate', [''])[0]
+                if gate and gate not in scoring.GATES:
+                    return self.respond({'error':'Неизвестная причина отбора'},400)
+                # `gate` only filters the audit list; outside it the value was silently ignored,
+                # so `?gate=not_1c` looked applied while the feed stayed unfiltered (QA D-7).
+                if gate and route != 'audit':
+                    return self.respond({'error':'Параметр gate применим только с route=audit'},400)
                 if task_type not in (*TASK_TYPES, 'all', 'pending'):
                     return self.respond({'error':'Неизвестный тип задачи'},400)
+                status_filter = q.get('status', ['all'])[0]
+                # An unknown status used to be ignored and returned the whole feed.
+                if status_filter not in ('all', 'promising', 'contacts', *STATUSES):
+                    return self.respond({'error':'Неизвестный статус'},400)
+                sort_filter = q.get('sort', ['score'])[0]
+                # An unknown sort silently fell back to the score order, hiding a typo.
+                if sort_filter not in ('score', 'newest', 'oldest'):
+                    return self.respond({'error':'Неизвестная сортировка'},400)
                 filters = dict(
-                    search=q.get('q', [''])[0], status=q.get('status', ['all'])[0],
-                    config=q.get('config', ['all'])[0], sort=q.get('sort', ['score'])[0],
+                    search=q.get('q', [''])[0], status=status_filter,
+                    config=q.get('config', ['all'])[0], sort=sort_filter,
                     only_fav=q.get('fav', ['0'])[0] == '1', source=q.get('source', ['all'])[0],
                     project_only=project == '1', small_only=project == 'small', format_filter=project, task_type=task_type,
-                    route=q.get('route', ['feed'])[0],
-                    include_duplicates=q.get('route', ['feed'])[0] in ('REJECT', 'intake') or q.get('duplicates') == ['1'] or not flag('RADAR_MVP_ENABLED'))
+                    route=route, gate=gate,
+                    include_duplicates=route in ('REJECT', 'intake', 'audit') or q.get('duplicates') == ['1'] or not flag('RADAR_MVP_ENABLED'))
                 rows = store.list(**filters, work_mode=mode, limit=limit + 1, offset=offset)
+                if task_type == 'pending':
+                    project_pending(rows)
                 response = {'items': rows[:limit], 'has_more': len(rows) > limit}
+                # What the feed actually showed is the denominator of every outcome metric;
+                # recording it once per lead and weights version keeps that auditable.
+                if route == 'feed' and sort_filter == 'score' and offset == 0 and rows:
+                    response['exposures'] = store.record_exposures(rows[:limit])
                 if q.get('counts') == ['1']:
                     del filters['sort']
                     response['counts'] = store.feed_counts(**filters, work_mode=mode)
@@ -266,17 +408,28 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 data = store.get(int(m.group(1)))
                 return self.respond({**data, **store.provenance(data['id'])} if data else None, 200 if data else 404)
             if path == '/api/export.json':
-                rows = store.list(sort='newest', limit=None)
+                # The export is the full audit trail, not the feed; `gated` makes the
+                # difference explicit instead of leaving it to `rank_gate` inspection (QA D-9).
+                rows = [dict(row, gated=bool(row.get('rank_gate')))
+                        for row in store.list(sort='newest', limit=None) if row]
                 self.headers_base(200, 'application/json; charset=utf-8', filename='radar-project-leads.json')
                 return self.wfile.write(json.dumps(rows, ensure_ascii=False, indent=2).encode('utf-8'))
             if path == '/api/export.csv':
                 rows = store.list(sort='newest', limit=None)
                 f = io.StringIO(newline='')
-                cols = ['id', 'source', 'demo', 'title', 'employer', 'url', 'published_at', 'score', 'task_type', 'config_names',
-                        'config_kind', 'project_type', 'complexity', 'status', 'favorite', 'salary_from', 'salary_to', 'currency', 'risks']
+                # `effective_task_type`/`task_kind_source` are additive: without them the CSV
+                # silently dropped the type that the interface displays (QA L2). `gated`
+                # distinguishes the 337 exported rows from the 138 the feed shows (QA D-9).
+                cols = ['id', 'source', 'demo', 'title', 'employer', 'url', 'published_at', 'score', 'task_type',
+                        'effective_task_type', 'task_kind_source', 'rank_score', 'rank_gate', 'gated',
+                        'rank_explanation', 'config_names', 'config_kind', 'project_type', 'complexity',
+                        'status', 'favorite', 'salary_from', 'salary_to', 'currency', 'risks']
                 w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore', delimiter=';')
                 w.writeheader()
                 for item in rows:
+                    if not item:
+                        continue
+                    item = dict(item, gated=int(bool(item.get('rank_gate'))))
                     w.writerow({k: ', '.join(item[k]) if isinstance(item.get(k), list) else item.get(k, '') for k in cols})
                 self.headers_base(200, 'text/csv; charset=utf-8', filename='radar-project-leads.csv')
                 return self.wfile.write(('\ufeff' + f.getvalue()).encode('utf-8'))
@@ -318,6 +471,10 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     return self.respond({'lead':store.get(lead_id)})
                 if m := re.fullmatch(r'/api/v1/organizations/(\d+)',path):
                     org_id=int(m.group(1))
+                    # Existence is checked before field validation: an unknown organisation
+                    # answers 404 even when the body is empty or invalid.
+                    if store.organization(org_id) is None:
+                        return self.respond({'error':'Организация не найдена'},404)
                     resolved_id=store.set_organization(org_id,data)
                     if not resolved_id:
                         return self.respond({'error':'Организация не найдена'},404)
@@ -419,6 +576,18 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     if not cloud_configuration()[1]:
                         raise ValueError('Для классификации укажите ключ ИИ в .env.')
                     return self.respond({'queued':store.queue_existing_classifications()},202)
+                if path == '/api/v1/pipeline/requeue-skipped':
+                    # Bulk re-run after RADAR_CLOUD_SOURCES / RADAR_JEV_ENABLED changed.
+                    result = store.queue_skipped_pipeline()
+                    blocked = result['skipped'] - result['queued']
+                    if blocked:
+                        # Name the variable to change: a partial re-run must not look like success.
+                        result['warning'] = (
+                            f'Не перезапущено: {blocked}. Включите RADAR_JEV_ENABLED, укажите ключ '
+                            'модели и добавьте площадки в RADAR_CLOUD_SOURCES.' if not result['queued']
+                            else f'Не перезапущено: {blocked} из {result["skipped"]} — источник этих '
+                                 'лидов всё ещё не разрешён в RADAR_CLOUD_SOURCES.')
+                    return self.respond(result, 202)
                 if path == '/api/v1/jobs/run':
                     limit=int(data.get('limit',9))
                     if not 1<=limit<=30:raise ValueError('limit должен быть от 1 до 30')
@@ -478,6 +647,10 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     lead = normalize_vacancy({
                         'id': external_id, 'name': title, 'description': desc, 'employment_form': employment,
                         'alternate_url': link, 'employer': {'name': str(data.get('employer') or '')[:300]},
+                        # The operator saw the order now: without a date the feed row would
+                        # claim «дата неизвестна» for something just added.
+                        'published_at': str(data.get('published_at') or '').strip()
+                        or datetime.now(timezone.utc).isoformat(),
                     }, source=source)
                     qualify = flag('RADAR_MVP_ENABLED')
                     lead_id, outcome = store.upsert(lead, classify=not qualify and bool(cloud_configuration()[1]), auto_pipeline=qualify)
@@ -597,14 +770,29 @@ def main():
     parser.add_argument('--scan-fl-once', action='store_true', help='Загрузить заказы из ленты FL.ru и выйти')
     parser.add_argument('--scan-sources-once', nargs='?', const='default', metavar='SOURCES',
                         help='Поиск по настроенным площадкам или по указанным кодам через запятую')
+    parser.add_argument('--scan-limit', type=int, default=30, metavar='N',
+                        help='Размер окна поиска для --scan-sources-once (1..30, по умолчанию 30)')
+    parser.add_argument('--quality-report', action='store_true',
+                        help='Напечатать метрику отбора (precision/recall по разметке) и выйти')
     parser.add_argument('--process-jobs-once', action='store_true', help='Выполнить до 30 заданий из очереди и выйти')
     args = parser.parse_args()
     load_env(ROOT / '.env')
-    db_path = Path(os.getenv('RADAR_DB_PATH', str(ROOT / 'data' / 'leads.sqlite3')))
+    if args.quality_report:
+        # Fixtures only: the metric must be printable without touching the database.
+        from radar import quality
+        print(quality.text_report())
+        return
+    db_path = database_path(ROOT)
     fresh_install = not db_path.exists()
     store = Store(db_path)
+    # Printed on every start: the operator must see which database is actually in use.
+    print(f'База данных: {db_path}')
     if args.backup:
-        print(background.backup(store,args.backup))
+        try:
+            print(background.backup(store, args.backup))
+        except ValueError as error:
+            # An existing path is an operator mistake, not a crash: print the reason and exit.
+            parser.exit(1, f'{error}\n')
         return
     if args.demo or (fresh_install and not flag('RADAR_MVP_ENABLED') and not (args.headless or args.scan_once or args.scan_fl_once or args.scan_sources_once or args.process_jobs_once)):
         added = seed(store)
@@ -630,10 +818,13 @@ def main():
                                                                    'any': os.getenv('RADAR_FL_ANY', ''),
                                                                    'exclude': os.getenv('RADAR_FL_EXCLUDE', DEFAULT_FL_FILTERS['exclude']),
                                                                    'min_budget': min_budget}})
-                    print('FL.ru:', save_scan(store, sources.collect('fl', options), auto_pipeline=True, quota=options.limit))
+                    print('FL.ru:', save_scan(store, sources.collect('fl', options), auto_pipeline=True,
+                                              quota=sources.scan_quota('fl', options.limit)))
                 else:
                     print('FL.ru:', save_scan(store, fl.collect(match, min_budget=min_budget), auto_pipeline=True))
             if args.scan_sources_once:
+                if not 1 <= args.scan_limit <= 30:
+                    raise ValueError('--scan-limit должен быть от 1 до 30')
                 selected = ([item['id'] for item in sources.source_status() if item['default_selected']]
                             if args.scan_sources_once == 'default' else [item.strip() for item in args.scan_sources_once.split(',')])
                 filters = {'required': os.getenv('RADAR_FL_REQUIRED', DEFAULT_FL_FILTERS['required']),
@@ -643,7 +834,8 @@ def main():
                            'max_budget': os.getenv('RADAR_MAX_BUDGET', '0'),
                            'currency': os.getenv('RADAR_BUDGET_CURRENCY', 'RUB'),
                            'small_only': os.getenv('RADAR_SMALL_ONLY') == '1'}
-                result = search_sources(store, {'sources': selected, 'filters': filters})
+                result = search_sources(store, {'sources': selected, 'filters': filters,
+                                                'limit': args.scan_limit})
                 print(json.dumps(result, ensure_ascii=False, indent=2))
                 if any('error' in item for item in result['items']):
                     parser.exit(1)

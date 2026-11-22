@@ -21,6 +21,16 @@ from radar import scoring, intake
 JSON_OBJECTS = ('ai_analysis', 'qualification', 'dossier', 'intake',
                 'commercial_classification', 'priorities', 'validation')
 JSON_FIELDS = ('config_names', 'reasons', 'risks', 'questions', 'rank_factors', *JSON_OBJECTS)
+
+
+def decode_json(value, key):
+    """Stored JSON column as the object a reader expects; a broken value never raises."""
+    try:
+        return json.loads(value or ('{}' if key in JSON_OBJECTS else '[]'))
+    except (ValueError, TypeError):
+        return {} if key in JSON_OBJECTS else []
+
+
 JOB_TIMEOUT = '-10 minutes'
 EFFECTIVE_ROUTE = "COALESCE(NULLIF(manual_route,''),route)"
 WORK_MODES = {'dev': 'development', 'cons': 'consultation'}
@@ -186,6 +196,14 @@ class Store:
             Store.rescore(con, current=current)
 
     @staticmethod
+    def decoded(row):
+        """A stored row as a dict with its JSON columns parsed — the shape the rules expect."""
+        out = dict(row)
+        for key in JSON_FIELDS:
+            out[key] = decode_json(out.get(key), key)
+        return out
+
+    @staticmethod
     def rescore(con, now=None, current=None, rows=None):
         """(Re)compute the stored score for every lead, or for the given rows."""
         current = current or scoring.weights()
@@ -193,7 +211,12 @@ class Store:
         stamp = crm.utcnow()
         if rows is None:
             rows = [dict(row) for row in con.execute('SELECT * FROM leads')]
-        for row in rows:
+        for stored in rows:
+            # Score the row in the shape `unpack` gives the interface, not the raw column
+            # text: «Успеть сейчас» reads the number of proposals from `reasons`, which a
+            # raw row keeps as a JSON string, so an unparsed row silently lost the priority
+            # layer on every lead whose offers live only in `reasons` (QA H4).
+            row = Store.decoded(stored)
             evaluation = scoring.evaluate(row, now=now, current=current)
             con.execute('''UPDATE leads SET rank_score=?,rank_gate=?,rank_explanation=?,
                            rank_version=?,rank_factors=?,ranked_at=?,rank_urgent=? WHERE id=?''',
@@ -334,12 +357,7 @@ class Store:
     def unpack(row: sqlite3.Row | None):
         if row is None:
             return None
-        out = dict(row)
-        for key in JSON_FIELDS:
-            try:
-                out[key] = json.loads(out.get(key) or ('{}' if key in JSON_OBJECTS else '[]'))
-            except (ValueError, TypeError):
-                out[key] = {} if key in JSON_OBJECTS else []
+        out = Store.decoded(row)
         configs = out.pop('verified_configs')
         out['classification_verified'] = configs is not None
         if configs is not None:

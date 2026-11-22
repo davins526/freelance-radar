@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 
@@ -196,7 +197,18 @@ def competition(lead: dict) -> int | None:
     value = lead.get('competition')
     if isinstance(value, int) and value >= 0:
         return value
-    for reason in lead.get('reasons') or []:
+    reasons = lead.get('reasons') or []
+    if isinstance(reasons, str):
+        # Сырая строка БД хранит причины как JSON-текст. Правило срочности не должно
+        # зависеть от того, распаковал ли их вызывающий: иначе пересчёт порядка по
+        # существующей базе молча теряет слой «Успеть сейчас» (QA H4).
+        try:
+            reasons = json.loads(reasons)
+        except ValueError:
+            reasons = [reasons]
+    if not isinstance(reasons, (list, tuple)):
+        reasons = [reasons]
+    for reason in reasons:
         match = re.search(r'Конкуренция:\s*(\d+)\s*предложен', str(reason))
         if match:
             return int(match.group(1))

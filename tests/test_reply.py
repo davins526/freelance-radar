@@ -145,6 +145,14 @@ class UrgencyTests(unittest.TestCase):
         self.assertIsNotNone(reply.urgency(lead, NOW))
         self.assertEqual(reply.competition({'reasons': []}), None)
 
+    def test_competition_reads_the_reasons_of_a_stored_row(self):
+        """Сырая строка БД хранит причины JSON-текстом; правило не должно от этого зависеть."""
+        lead = {'reasons': '["Конкуренция: 2 предложений"]',
+                'deadline': '2026-11-22T15:00:00+00:00'}
+        self.assertEqual(reply.competition(lead), 2)
+        self.assertEqual(reply.urgency(lead, NOW)['competition'], 2)
+        self.assertEqual(reply.competition({'reasons': 'не json'}), None)
+
     def test_deadline_with_timezone_is_compared_in_utc(self):
         # 13:00+03:00 — это 10:00 UTC, то есть ровно «сейчас».
         lead = kwork_lead(deadline='2026-11-22T13:00:00+03:00')

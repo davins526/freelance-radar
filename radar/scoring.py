@@ -39,7 +39,10 @@ VERSION = 'ranking/2'
 # r6: QA H3 (teacher/analyst vacancies passed the gates) and H4 («Успеть сейчас» is a
 #     priority layer: a deadline inside a day with few proposals sorts first). The five
 #     weighted factors and their default weights are unchanged.
-REVISION = 6
+# r7: QA H4 on the stored base — the priority layer reads the number of proposals from the
+#     reasons of a raw row as well, so rescoring an existing database raises the lead
+#     instead of leaving it below a calm one. Factors, weights and gates are unchanged.
+REVISION = 7
 FACTOR_ORDER = ('relevance', 'format', 'freshness', 'money', 'clarity')
 FACTOR_LABELS = {
     'relevance': 'Релевантность компетенциям',

@@ -384,6 +384,36 @@ class UrgencyOrderTests(unittest.TestCase):
         self.assertIn('Успеть сейчас', feed[0]['rank_explanation'])
         self.assertEqual(store.get(calm_id)['ranking']['score'] is not None, True)
 
+    def test_stored_reasons_json_keeps_the_urgency_layer(self):
+        """Форма реальной базы: `competition` NULL, число предложений — только в `reasons`.
+
+        QA H4: `Store.rescore` передавал в правила сырую строку, где `reasons` — JSON-текст,
+        поэтому слой «Успеть сейчас» не срабатывал ни у одного из 337 лидов прод-базы.
+        """
+        store = Store(Path(tempfile.mkdtemp()) / 'urgency-reasons.sqlite3')
+        calm_id, _ = store.upsert(self.lead('calm-json'))
+        urgent = self.lead('urgent-json', deadline=True)
+        urgent['reasons'] = ['Конкуренция: 2 предложений']
+        urgent_id, _ = store.upsert(urgent)
+        with store.connect() as con:
+            stored = con.execute('SELECT reasons, competition FROM leads WHERE id=?',
+                                 (urgent_id,)).fetchone()
+            self.assertIsInstance(stored['reasons'], str, 'в базе причины хранятся JSON-строкой')
+            self.assertIsNone(stored['competition'])
+            # Пересчёт по существующей базе: именно здесь дефект и жил.
+            con.execute('UPDATE leads SET rank_urgent=0 WHERE id=?', (urgent_id,))
+            Store.rescore(con)
+            row = con.execute('SELECT rank_urgent, rank_explanation FROM leads WHERE id=?',
+                              (urgent_id,)).fetchone()
+        self.assertEqual(row['rank_urgent'], 1)
+        self.assertIn('Успеть сейчас — до дедлайна', row['rank_explanation'])
+        feed = store.list(limit=10, route='feed')
+        self.assertEqual(feed[0]['id'], urgent_id,
+                         [(item['id'], item['rank_explanation']) for item in feed])
+        self.assertIn('Успеть сейчас', feed[0]['rank_explanation'])
+        self.assertEqual(feed[0]['urgent']['competition'], 2)
+        self.assertIsNone(store.get(calm_id)['urgent'])
+
 
 # ---------------------------------------------------------------------------
 # H5 — the reply uses what the lead already says

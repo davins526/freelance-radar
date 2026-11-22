@@ -1,0 +1,329 @@
+{
+  "name": "ranking_frozen_test_ids",
+  "description": "Список test-id для QA: ровно эти uid входят в ranking_frozen_test.json.",
+  "count": 40,
+  "relevant": 10,
+  "items": [
+    {
+      "uid": "fl:88eb1da0bc",
+      "id": 65,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5529508/telegram-bot-dlya-internet-magazina-katalog-zakazyi-oplata-i-adminka.html",
+      "title": "Telegram-бот для интернет-магазина: каталог, заказы, оплата и админка",
+      "label": 0
+    },
+    {
+      "uid": "fl:8606a8739b",
+      "id": 86,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5529208/nujno-sozdat-telegramm-bota-s-ii-.html",
+      "title": "Нужно создать телеграмм бота с ИИ",
+      "label": 0
+    },
+    {
+      "uid": "fl:f218e25fd2",
+      "id": 58,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5521502/ischem-devops-injenera-dlya-sozdaniya-testovogo-stenda-virtualnyih-android-ustroystv.html",
+      "title": "Ищем Devops инженера для создания тестового стенда виртуальных Android-устройств (для всех)",
+      "label": 0
+    },
+    {
+      "uid": "fl:fe53689b1a",
+      "id": 72,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5529392/sbor-otkryityih-dannyih-i-kontaktov-yurlits-rf-iz-reestrov-i-saytov-kompaniy.html",
+      "title": "Сбор открытых данных и контактов юрлиц РФ из реестров и сайтов компаний",
+      "label": 0
+    },
+    {
+      "uid": "fl:94ad30f35c",
+      "id": 54,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5529598/tehnicheskiy-arhitektor-ii-servisa-razovyiy-proekt.html",
+      "title": "Технический архитектор ИИ-сервиса (разовый проект)",
+      "label": 0
+    },
+    {
+      "uid": "fl:c382738297",
+      "id": 223,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5530039/srochno-spetsialist-po-1skabinet-sotrudnika--proekt-v-bankovskom-sektore-moskva.html",
+      "title": "СРОЧНО! Специалист по 1С:Кабинет сотрудника — проект в банковском секторе, Москва",
+      "label": 1
+    },
+    {
+      "uid": "fl:445dbbd832",
+      "id": 105,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5528888/razrabotka-telegram-mini-app-dlya-obrabotki-foto-i-video-s-presetami-pod-klyuch.html",
+      "title": "Разработка Telegram Mini App для обработки фото и видео с пресетами под ключ (для всех)",
+      "label": 0
+    },
+    {
+      "uid": "fl:ca3205e887",
+      "id": 59,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5529557/bgp-anycast.html",
+      "title": "BGP/Anycast",
+      "label": 0
+    },
+    {
+      "uid": "fl:c808d17929",
+      "id": 95,
+      "source": "fl",
+      "url": "https://fl.ru/projects/5528950/dobavit-funktsional-rabotyi-cherez-wifi-v-nashu-zapravochnuyu-stantsiyu-dlya-avtokonditsionerov.html",
+      "title": "добавить функционал работы через WiFi в нашу заправочную станцию для автокондиционеров",
+      "label": 0
+    },
+    {
+      "uid": "freelance_ru:9aa4a7f5da",
+      "id": 118,
+      "source": "freelance_ru",
+      "url": "https://freelance.ru/task/view/16056",
+      "title": "Задание на вечер",
+      "label": 0
+    },
+    {
+      "uid": "freelance_ru:2d55e59109",
+      "id": 116,
+      "source": "freelance_ru",
+      "url": "https://freelance.ru/task/view/16061",
+      "title": "Написание отзывов к разным проектам",
+      "label": 0
+    },
+    {
+      "uid": "freelance_ru:298e4668f2",
+      "id": 125,
+      "source": "freelance_ru",
+      "url": "https://freelance.ru/task/view/16039",
+      "title": "Задание на выходные",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:8ed3e5b45f",
+      "id": 77,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/potriben-spetsialist-dlya-zapusku-prodazh/1665840.html",
+      "title": "Потрібен спеціаліст для запуску продаж",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:d073f03b7c",
+      "id": 111,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/piksel-art-animatsiyi-efektiv/1665755.html",
+      "title": "Піксель арт анімації ефектів",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:abe3187e9b",
+      "id": 82,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/sozdanie-prodvizhenie-telegram-gruppyi/1665804.html",
+      "title": "Создание и продвижение Telegram-группы",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:e48480e379",
+      "id": 85,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/literaturne-redaguvannya-knigi-hudozhno-dokumentalna-proza-ukrayinska/1665792.html",
+      "title": "Літературне редагування книги (художньо-документальна проза, українська мова)",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:1b6c3db48c",
+      "id": 104,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/robota-argis-pro/1665775.html",
+      "title": "Робота в Argis Pro",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:6d6dffa298",
+      "id": 83,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/odnostorinkoviy-sayt-dlya-kav-yarni-bronyuvannyam/1665801.html",
+      "title": "Односторінковий сайт для кавʼярні з бронюванням столика через AI-чат",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:92f6435239",
+      "id": 78,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/na-den-narodzhennya/1665818.html",
+      "title": "На день народження",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:c6ad955130",
+      "id": 100,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/namalyuvati-dizayn-lendingu-figma-po/1665781.html",
+      "title": "Намалювати дизайн лендінгу в Figma по шаблону",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:9fcc71906a",
+      "id": 91,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/proektirovanie-stellazhey-iz-nerzhaveyki-dlya-bara/1665788.html",
+      "title": "Проектирование стеллажей из нержавейки для бара",
+      "label": 0
+    },
+    {
+      "uid": "freelancehunt:4dfb03a1be",
+      "id": null,
+      "source": "freelancehunt",
+      "url": "https://freelancehunt.com/project/stvorennya-saytu-ta-otrimannya-grantu-vid/1665841.html",
+      "title": "Створення сайту та отримання гранту від Google ad grants",
+      "label": 0
+    },
+    {
+      "uid": "hh:192de03899",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139619718",
+      "title": "Аналитик-разработчик 1С (только С-Пб!)",
+      "label": 1
+    },
+    {
+      "uid": "hh:14b98b1e0c",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139411503",
+      "title": "Программист 1С",
+      "label": 1
+    },
+    {
+      "uid": "hh:f29209e4fc",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139690572",
+      "title": "Программист 1С",
+      "label": 1
+    },
+    {
+      "uid": "hh:d5c9181bf0",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139433694",
+      "title": "Бариста в кофейню Дринкит (ул. Народного Ополчения 15с5 метро Народное Ополчение)",
+      "label": 0
+    },
+    {
+      "uid": "hh:eacfc029b3",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/138921506",
+      "title": "Программист 1С",
+      "label": 1
+    },
+    {
+      "uid": "hh:c98fa5704c",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139693192",
+      "title": "Мерчандайзер Gillette в Золотое Яблоко (Москва Ленинградское шоссе 16с3)",
+      "label": 0
+    },
+    {
+      "uid": "hh:ddfbf43d93",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139058647",
+      "title": "Аналитик 1С:Бухгалтерия",
+      "label": 0
+    },
+    {
+      "uid": "hh:cc33dea6b4",
+      "id": 220,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/133593421",
+      "title": "Инженер по оценке трудоёмкости",
+      "label": 0
+    },
+    {
+      "uid": "hh:48b5672373",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/138940471",
+      "title": "Архитектор 1С",
+      "label": 1
+    },
+    {
+      "uid": "hh:8611376e3e",
+      "id": 195,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139713477",
+      "title": "Менеджер по продажам",
+      "label": 0
+    },
+    {
+      "uid": "hh:dab3e20863",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139308534",
+      "title": "Консультант 1С по внедрению и сопровождению (Розница, Управление торговлей)",
+      "label": 1
+    },
+    {
+      "uid": "hh:9904020d78",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/138830229",
+      "title": "Программист - разработчик 1С / Альфа авто 6",
+      "label": 1
+    },
+    {
+      "uid": "hh:b48e2169d3",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139356001",
+      "title": "Бухгалтер-калькулятор в ресторан (1С)",
+      "label": 0
+    },
+    {
+      "uid": "hh:faccfe50ce",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/138973479",
+      "title": "Программист 1С",
+      "label": 1
+    },
+    {
+      "uid": "hh:1b3b7f6c53",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139689770",
+      "title": "Уборщик магазина (вещи), площадь магазина 400 кв.м., ТОЛЬКО утром с 9 до 12 часов",
+      "label": 0
+    },
+    {
+      "uid": "hh:202a498af8",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139710633",
+      "title": "Специалист по ГИИС ДМДК / Бухгалтер по учёту ДМ и ДК (1С)",
+      "label": 0
+    },
+    {
+      "uid": "hh:de9f298214",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/138906426",
+      "title": "Преподаватель 1С: Бухгалтерия",
+      "label": 0
+    },
+    {
+      "uid": "hh:6367381834",
+      "id": null,
+      "source": "hh",
+      "url": "https://hh.ru/vacancy/139462357",
+      "title": "Программист 1С на проект по переходу на КА 2.5",
+      "label": 1
+    }
+  ],
+  "identity": "uid = <source>:<content_hash[:10]> (sha256 of title+description, the same key radar.crm uses for idempotency); url is canonical; id is a cache re-resolved against the database and is never used as identity."
+}

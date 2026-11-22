@@ -1,0 +1,211 @@
+{
+ "measured_at": "2026-11-22T04:00+05:00",
+ "how": "probe_sources.py: один запрос на источник, без повторов; значения — как пришли от площадки",
+ "sources": {
+  "1clancer": {
+   "url": "https://1clancer.ru/i/pics/rss/main.xml",
+   "error": "RSSError: 1CLancer: лента недоступна, истекло время ожидания ответа."
+  },
+  "openradar": {
+   "url": "https://openradar.fun/api/leads?q=1С&type=gig&limit=100",
+   "count": 52,
+   "with_1c": 52,
+   "oldest": "2026-11-08",
+   "newest": "2026-11-21",
+   "fields": [
+    "author",
+    "budget",
+    "canonicalUrl",
+    "checks",
+    "city",
+    "contacts",
+    "createdAt",
+    "currency",
+    "direction",
+    "gates",
+    "id",
+    "isRemote",
+    "normalizedUsdMax",
+    "normalizedUsdMin",
+    "occupationCode",
+    "occupationLabel",
+    "paymentPeriod",
+    "publishedAt",
+    "rawSalary",
+    "score",
+    "skills",
+    "sourceRef",
+    "text",
+    "title",
+    "type",
+    "url",
+    "verdict",
+    "votes_closed",
+    "votes_down",
+    "votes_scam",
+    "votes_up",
+    "workplaceType"
+   ],
+   "seconds": 16.0,
+   "sample": [
+    {
+     "title": "СРОЧНО! Специалист по 1С:Кабинет сотрудника — проект в банковском секторе, Москв",
+     "budget": null,
+     "author": null,
+     "url": "https://www.fl.ru/projects/5530039/srochno-spetsialist-po-1skabinet-sotrudnika--proekt-v-bankovskom-sektore-moskva.html"
+    },
+    {
+     "title": "Задача по 1 С альфа срочно",
+     "budget": null,
+     "author": null,
+     "url": "https://www.fl.ru/projects/5530027/zadacha-po-1-s-alfa-srochno.html"
+    },
+    {
+     "title": "Доработки и SEO-оптимизация сайта на 1С-Битрикс (разовые задачи / пакет тех.подд",
+     "budget": null,
+     "author": null,
+     "url": "https://www.fl.ru/projects/5529968/dorabotki-i-seo-optimizatsiya-sayta-na-1s-bitriks-razovyie-zadachi---paket-tehpodderjki.html"
+    },
+    {
+     "title": "Ищем контент-маркетолога / интернет-маркетолога B2В",
+     "budget": 20000,
+     "author": "eyzharov",
+     "url": "https://kwork.ru/projects/3274588"
+    },
+    {
+     "title": "Натяжка верстки на 1С Битрикс",
+     "budget": 4000,
+     "author": "georgoss",
+     "url": "https://kwork.ru/projects/3274551"
+    },
+    {
+     "title": "1с база перестала включаться после сбоя",
+     "budget": 1000,
+     "author": "a2967733",
+     "url": "https://kwork.ru/projects/3274512"
+    }
+   ]
+  },
+  "weblancer": {
+   "url": "https://www.weblancer.net/freelance/1s-programmirovanie-83/",
+   "html_bytes": 232220,
+   "articles": 20,
+   "parsed": 2
+  },
+  "freelance_ru": {
+   "url": "https://freelance.ru/task?q=1С&a=1&v=1",
+   "html_bytes": 97162,
+   "parsed": 25,
+   "with_1c": 0,
+   "sample_all": [
+    "Восстановить доступ к инстаграм аккаунту",
+    "Таргет рассылка телеграм и дискорд",
+    "💻💻Прослушивание аудио и перепечатка текст💻💻",
+    "Написание отзывов к разным проектам",
+    "Задание на вечер",
+    "Журналист-расследователь",
+    "✏️ Написать отзыв на Яндекс картах. всегда актуально",
+    "💻 Помощник по выкладке — работа из дома"
+   ],
+   "sample_1c": []
+  },
+  "freelancehunt": {
+   "count": 50,
+   "with_1c": 0,
+   "sample_all": [
+    "Prośba o wycenę filmu z awatarem AI",
+    "Zaynari",
+    "Шукаємо промоутерів для роздачі рекламних буклетів у містах України",
+    "Upwork для дизайнерів і ретушерів — 7 днів навчання та гарантія 3 перш",
+    "Помічник|Ретуш фото для електронної комерції",
+    "Налаштувати контекстну рекламу та пошукову оптимізацію",
+    "AI / Deepfake Developer — настройка Real-Time Face Swap для видеопоток",
+    "3D-анімація персонажа в стилі Minecraft (Mine-imator / Blender) для Yo"
+   ],
+   "sample_1c": []
+  }
+ },
+ "extra": {
+  "weblancer": {
+   "section_links": 25,
+   "unique_links": 25,
+   "h2_count": 26,
+   "first_h2": [
+    "Свежие заказы в категории 1С-программирование",
+    "Что включает в себя известное программирование?",
+    "Что должен знать программист 1C: вакансии и требования",
+    "Чем выгоден фриланс 1C программист?",
+    "Биржа фриланса: 1C проекты и исполнители",
+    " Доработка 1С:УПП 1.3 и настройка интеграции с REST API (JSON). ",
+    " Задача по 1С срочно ",
+    " Настройка зарплатного учёта в 1С:ЗУП (перенос данных из Excel, автомат "
+   ],
+   "parsed_ids": [
+    "1267975",
+    "1266459"
+   ],
+   "closed_marks": 18,
+   "sample_link": [
+    "/freelance/1s-programmirovanie-83/dorabotka-1s-upp-1-3-i-nastroika-integratsii-s-rest-api-json-1269124/",
+    "/freelance/1s-programmirovanie-83/zadacha-po-1s-srochno-1269071/",
+    "/freelance/1s-programmirovanie-83/nastroika-zarplatnogo-uchyota-v-1s-zup-perenos-dannikh-iz-excel-avtomat-1268443/",
+    "/freelance/1s-programmirovanie-83/razrabotka-pravil-obmena-1268408/",
+    "/freelance/1s-programmirovanie-83/spetsialist-1s-unf-na-paru-chasov-srochno-1268064/"
+   ]
+  },
+  "1clancer": {
+   "attempt": 1,
+   "count": 2,
+   "seconds": 2.5,
+   "sample": [
+    {
+     "t": "настройки и запуска «1С:Кабинет сотрудника» (локальный) закрытом инфраструктурно",
+     "l": "https://1clancer.ru/offer/taskId=79717",
+     "d": "Sat, 21 Nov 2026 12:06:35 +0300"
+    },
+    {
+     "t": "БП 3.0 Добавить поле в готовое расширение",
+     "l": "https://1clancer.ru/offer/taskId=79718",
+     "d": "Sat, 21 Nov 2026 19:51:23 +0300"
+    }
+   ]
+  }
+ },
+ "collection_run": {
+  "command": "python main.py --scan-sources-once openradar,1clancer,fl,weblancer --scan-limit 30",
+  "started": "2026-11-22T04:14:53+05:00",
+  "seconds": 21,
+  "items": [
+   {
+    "source": "openradar",
+    "scanned": 52,
+    "added": 1,
+    "existing": 51,
+    "queued": 19,
+    "deferred": 0
+   },
+   {
+    "source": "fl",
+    "scanned": 60,
+    "added": 0,
+    "existing": 60,
+    "queued": 0,
+    "no_signal": 48
+   },
+   {
+    "source": "weblancer",
+    "scanned": 2,
+    "added": 0,
+    "existing": 2
+   },
+   {
+    "source": "1clancer",
+    "error": "timeout; повторная проверка через 6 мин — 2 заказа, оба в базе"
+   }
+  ],
+  "new_leads": 1,
+  "leads_before": 222,
+  "leads_after": 223,
+  "model_calls": 0
+ }
+}

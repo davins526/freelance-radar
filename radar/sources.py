@@ -16,8 +16,12 @@ from urllib.request import Request, urlopen
 
 from . import fl
 from .core import normalize_vacancy, plain_text
+from .habr import HabrError, collect_habr_career
 from .hh import HHClient, HHError, collect_rss
+from .infostart import InfostartError, collect_infostart
+from .kwork import KworkError, collect_kwork
 from .rss import RSSError
+from .telegram import TelegramError, collect_telegram
 from .transport import NETWORK_ERRORS, network_message, read_response, retry_after
 from .marketplaces import collect_freelance_ru, collect_weblancer
 from .search import DEFAULT_FL_FILTERS, PROJECT_FORMAT, SMALL_PROJECT, build_query, matches_budget, split_terms, text_matcher
@@ -26,7 +30,24 @@ from .intake import describe as describe_intake
 
 LABELS = {'fl': 'FL.ru', '1clancer': '1CLancer', 'freelancehunt': 'Freelancehunt',
           'hh': 'HeadHunter', 'superjob': 'SuperJob', 'weblancer': 'Weblancer',
-          'yellowhub': 'YellowHub', 'openradar': 'OpenRadar', 'freelance_ru': 'Freelance.ru'}
+          'yellowhub': 'YellowHub', 'openradar': 'OpenRadar', 'freelance_ru': 'Freelance.ru',
+          'infostart': 'Инфостарт', 'kwork': 'Kwork', 'habr_career': 'Хабр Карьера',
+          'telegram': 'Telegram'}
+# Sources where 1C orders actually come from: they are selected by default and their intake
+# quota is not the general search limit (see :func:`scan_quota`).
+PROFILE_SOURCES = ('openradar', '1clancer', 'fl', 'weblancer', 'infostart')
+# Measured 2026-11-22 on a copy of the production database (222 leads): hh 0 of 38 with
+# «1С» in the text, freelancehunt 0 of 50, freelance_ru 0 of 25. They stay available but
+# are not collected unless the operator ticks them on purpose.
+DEFAULT_OFF = {
+    'freelancehunt': 'Замер 22.11.2026: 50 заказов, ни одного про 1С (Украина/ЕС, дизайн, '
+                     'WordPress). По умолчанию выключен, чтобы не засорять базу.',
+    'freelance_ru': 'Замер 22.11.2026: 25 заданий, ни одного про 1С; параметр поиска q '
+                    'площадка игнорирует. По умолчанию выключен.',
+    'habr_career': 'Это вакансии, а не заказы: бюджета задачи нет, исполнителя-заказчика нет. '
+                   'Ворота «Штатная вакансия» уведут их из ленты в аудит, поэтому источник '
+                   'выключен по умолчанию и включается вручную.',
+}
 MANUAL_DOMAINS = {
     'infostart.ru': 'infostart', 'kwork.ru': 'kwork', 'freelance.ru': 'freelance_ru',
     'contractis.ru': 'contractis', 'flaks.pro': 'flaks', 'career.habr.com': 'habr_career',
@@ -35,6 +56,12 @@ MANUAL_DOMAINS = {
     'fl.ru': 'fl', '1clancer.ru': '1clancer', 'freelancehunt.com': 'freelancehunt',
     'hh.ru': 'hh', 'superjob.ru': 'superjob',
 }
+# Sources whose publications can also arrive through an aggregator under another id:
+# openradar already stores 11 Kwork projects, so a canonical-link match must mean «этот
+# заказ уже есть», а не «новый лид». Manual entries are mirrored for the same reason.
+# Telegram-каналы — индекс ссылок: пост со ссылкой на уже собранный заказ становится
+# алиасом этого заказа, а не второй строкой в ленте.
+URL_MIRROR_SOURCES = ('openradar', 'infostart', 'kwork', 'telegram')
 HUNT_URL = 'https://api.freelancehunt.com/v2/projects'
 SUPERJOB_URL = 'https://api.superjob.ru/2.0/vacancies/'
 SUPERJOB_TYPES = {7: ('PROJECT', 'Временная работа / фриланс'), 13: ('PART', 'Частичная занятость')}
@@ -72,16 +99,53 @@ def source_status():
         missing['superjob'] = 'Укажите ключ приложения SUPERJOB_APP_KEY в .env.'
     if not os.getenv('YELLOWHUB_API_KEY', '').strip():
         missing['yellowhub'] = 'Запросите ключ с доступом read в поддержке YellowHub и укажите YELLOWHUB_API_KEY в .env.'
-    notes = {'freelancehunt': 'По заявлению площадки, работа для пользователей из РФ и Беларуси ограничена.',
-             'openradar': 'Агрегатор разовых заказов. Публичная лента с задержкой.',
-             'weblancer': 'Открытые заказы из раздела программирования 1С.',
-             'freelance_ru': 'Первая страница открытых заданий по поисковому запросу.',
-             'hh': 'Публичная RSS-лента HH без ключа. Полное описание открывается на площадке.'
-             if not hh_api_configured() else ''}
-    return [{'id': source, 'name': name, 'ready': source not in missing,
-             'default_selected': source not in missing and source != 'freelancehunt',
-             'setup': missing.get(source, ''),
-             'note': notes.get(source, '')} for source, name in LABELS.items()]
+    api = hh_api_configured()
+    notes = dict(DEFAULT_OFF)
+    notes.update({
+        'openradar': 'Агрегатор разовых заказов: ~50 по запросу «1С» за неделю, это основной поток.',
+        'weblancer': 'Открытые заказы раздела «1С-программирование» (20 карточек, из них 2 открыты).',
+        '1clancer': 'Профильная биржа 1С: RSS отдаёт 2 последних заказа.',
+        'fl': 'Лента программирования FL.ru: заказы ищутся по тексту, раздел 1С — ~11 из 60.',
+        'infostart': ('Биржа заказов 1С: публичный REST /rest/v1/freelance/orders, без авторизации. '
+                      'Замер 22.11.2026: 86 открытых заказов, бюджет указан у 12 из 50, '
+                      'не больше 2 страниц за прогон с паузой 2 с.'),
+        'kwork': ('Публичная лента проектов Kwork: по запросу «1С» 5–6 проектов, профильных единицы. '
+                  'Даёт вилку бюджета, число предложений и дедлайн — данные, которых нет у openradar.'),
+        'telegram': ('Публичные каналы 1С-заказов через превью t.me/s/<канал>, без авторизации и Bot API. '
+                     'Хранится индекс ссылок: пост, дата, первоисточник и фрагмент до 500 символов, '
+                     'полный текст не сохраняется. Не больше 20 постов на канал и 2 страниц за прогон '
+                     'с паузой 1.5 с; в облачную обработку не уходит; канал отключается по требованию '
+                     'владельца.'),
+        'hh': ('Поиск через официальный API HH: запрос и формат (проект/частичная) фильтруются '
+               'на стороне площадки.') if api else
+              ('Публичная RSS-лента HH: текстовый запрос работает, фильтр формата — нет. '
+               'Замер 22.11.2026: в выдаче курьеры, официанты и штатные вакансии, 0 заказов 1С '
+               'из 38. По умолчанию выключен: включите API HH (HH_ACCESS_TOKEN) или выбирайте вручную.'),
+    })
+    items = []
+    for source, name in LABELS.items():
+        ready = source not in missing
+        off = source in DEFAULT_OFF or (source == 'hh' and not api)
+        items.append({'id': source, 'name': name, 'ready': ready,
+                      'default_selected': ready and not off,
+                      'profile': source in PROFILE_SOURCES,
+                      'setup': missing.get(source, ''), 'note': notes.get(source, '')})
+    return items
+
+
+def scan_quota(source, limit):
+    """How many *new* leads one source may queue in a single scan run.
+
+    ``limit`` is the search window the operator asked for (1..30) and stays the ceiling for
+    general boards. A profile source returns more orders than that in one window — openradar
+    delivered 52 — and the old shared quota pushed 19 of them into ``scan_quota``, i.e. the
+    quota cut the best source. Profile sources therefore use ``RADAR_SCAN_QUOTA`` (default
+    60); everything else keeps the operator's limit.
+    """
+    from .settings import number
+    if source in PROFILE_SOURCES:
+        return max(int(limit), number('RADAR_SCAN_QUOTA', 60, 1, 200))
+    return int(limit)
 
 
 def read_json(source, url, params, *, headers=None, credentials=None, response_type=dict,
@@ -145,6 +209,10 @@ def canonical_link(link):
     path = parts.path.rstrip('/') or '/'
     if host == '1clancer.ru':
         path = path.replace('/offer/taskId=', '/task/', 1)
+    if host == 'infostart.ru' and parts.fragment.startswith('/orders/'):
+        # Заказ на бирже Инфостарта — hash-маршрут SPA: без фрагмента все заказы дают
+        # один и тот же канонический ключ «/project/» и дедупликация ломается.
+        path = '/project' + parts.fragment.rstrip('/')
     if host in ('t.me', 'telegram.me'):
         host = 't.me'
         path = '/' + path.removeprefix('/s/').lstrip('/').lower()
@@ -372,6 +440,17 @@ def collect(source, options: SearchOptions, client_factory=None):
         leads = collect_yellowhub(options)
     elif source == 'openradar':
         leads = collect_openradar(options)
+    elif source == 'infostart':
+        leads = collect_infostart(options.match)
+    elif source == 'kwork':
+        leads = collect_kwork(options.match)
+    elif source == 'habr_career':
+        leads = collect_habr_career(options.match, split_terms(options.required)[0])
+    elif source == 'telegram':
+        # Коллектор сам держит лимит постов на канал и общий потолок 40 за прогон;
+        # окно поиска оператора (limit ≤ 30) к нему не применяется.
+        return ({**lead, 'intake': describe_intake(lead, options)}
+                for lead in collect_telegram(options.match))
     else:
         raise ValueError('Неизвестная площадка')
     if flag('RADAR_MVP_ENABLED'):
@@ -388,7 +467,8 @@ def collect_selected(selected, inputs, client_factory=None, consume=None):
         try:
             leads = collect(source, inputs, client_factory)
             return source, (consume(source, leads) if consume else list(leads)), '', None
-        except (SourceError, HHError, RSSError, ValueError) as error:
+        except (SourceError, HHError, RSSError, ValueError, InfostartError, KworkError, HabrError,
+                TelegramError) as error:
             cause = error.__cause__
             delay = None
             if isinstance(cause, HTTPError):

@@ -1,0 +1,484 @@
+{
+  "version": "ranking/comparison-report/1",
+  "train": {
+    "fixture": "ranking_golden.json",
+    "items": 60,
+    "relevant": 34,
+    "rows": [
+      {
+        "approach": "A",
+        "precision@10": 0.4,
+        "precision@20": 0.6,
+        "ndcg@10": 0.4944,
+        "recall@20": 0.3529,
+        "junk@10": 0.5,
+        "junk@10_by_class": {
+          "resume": 3,
+          "non_1c": 1,
+          "other_role": 1,
+          "borderline": 1
+        },
+        "relevant": 34,
+        "visible": 60,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      },
+      {
+        "approach": "A (legacy feed order)",
+        "precision@10": 0.5,
+        "precision@20": 0.5,
+        "ndcg@10": 0.4482,
+        "recall@20": 0.2941,
+        "junk@10": 0.4,
+        "junk@10_by_class": {
+          "resume": 3,
+          "non_1c": 1,
+          "borderline": 1
+        },
+        "relevant": 34,
+        "visible": 60,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      },
+      {
+        "approach": "B",
+        "precision@10": 1.0,
+        "precision@20": 1.0,
+        "ndcg@10": 1.0,
+        "recall@20": 0.5882,
+        "junk@10": 0.0,
+        "junk@10_by_class": {},
+        "relevant": 34,
+        "visible": 36,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      },
+      {
+        "approach": "C",
+        "precision@10": 1.0,
+        "precision@20": 1.0,
+        "ndcg@10": 1.0,
+        "recall@20": 0.5882,
+        "junk@10": 0.0,
+        "junk@10_by_class": {},
+        "relevant": 34,
+        "visible": 36,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      },
+      {
+        "approach": "D",
+        "precision@10": 1.0,
+        "precision@20": 0.9,
+        "ndcg@10": 1.0,
+        "recall@20": 0.5294,
+        "junk@10": 0.0,
+        "junk@10_by_class": {},
+        "relevant": 34,
+        "visible": 40,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      }
+    ]
+  },
+  "test": {
+    "fixture": "ranking_frozen_test.json",
+    "marker": "TUNE ON THIS SET IS FORBIDDEN",
+    "now": "2026-11-22T04:30:00+00:00",
+    "items": 40,
+    "relevant": 10,
+    "rows": [
+      {
+        "approach": "A",
+        "precision@10": 0.0,
+        "precision@20": 0.0,
+        "ndcg@10": 0.0,
+        "recall@20": 0.0,
+        "junk@10": 1.0,
+        "junk@10_by_class": {
+          "non_1c": 8,
+          "other_role": 2
+        },
+        "relevant": 10,
+        "visible": 40,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      },
+      {
+        "approach": "A (legacy feed order)",
+        "precision@10": 0.4,
+        "precision@20": 0.25,
+        "ndcg@10": 0.3317,
+        "recall@20": 0.5,
+        "junk@10": 0.6,
+        "junk@10_by_class": {
+          "non_1c": 2,
+          "other_role": 4
+        },
+        "relevant": 10,
+        "visible": 40,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      },
+      {
+        "approach": "B",
+        "precision@10": 0.9,
+        "precision@20": 0.5,
+        "ndcg@10": 0.9337,
+        "recall@20": 1.0,
+        "junk@10": 0.1,
+        "junk@10_by_class": {
+          "other_role": 1
+        },
+        "relevant": 10,
+        "visible": 12,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      },
+      {
+        "approach": "C",
+        "precision@10": 0.9,
+        "precision@20": 0.5,
+        "ndcg@10": 0.9337,
+        "recall@20": 1.0,
+        "junk@10": 0.1,
+        "junk@10_by_class": {
+          "other_role": 1
+        },
+        "relevant": 10,
+        "visible": 12,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      },
+      {
+        "approach": "D",
+        "precision@10": 0.8,
+        "precision@20": 0.5,
+        "ndcg@10": 0.858,
+        "recall@20": 1.0,
+        "junk@10": 0.2,
+        "junk@10_by_class": {
+          "other_role": 2
+        },
+        "relevant": 10,
+        "visible": 14,
+        "labelled@10": 10,
+        "unlabelled@10": 0
+      }
+    ]
+  },
+  "weights": {
+    "A": null,
+    "B": {
+      "relevance": 30,
+      "format": 20,
+      "freshness": 15,
+      "money": 15,
+      "clarity": 10
+    },
+    "C": {
+      "relevance": 30,
+      "format": 20,
+      "freshness": 15,
+      "money": 15,
+      "clarity": 10
+    },
+    "D": {
+      "relevance": 30,
+      "format": 20,
+      "freshness": 15,
+      "money": 15,
+      "clarity": 10
+    }
+  },
+  "weak_gates": [
+    "staff",
+    "no_link",
+    "leadgen",
+    "equipment",
+    "study",
+    "other_role"
+  ],
+  "gates": {
+    "train": {
+      "A": {
+        "gated": 0,
+        "gated_relevant": 0,
+        "uids": []
+      },
+      "B": {
+        "gated": 24,
+        "gated_relevant": 0,
+        "uids": []
+      },
+      "C": {
+        "gated": 24,
+        "gated_relevant": 0,
+        "uids": []
+      },
+      "D": {
+        "gated": 20,
+        "gated_relevant": 0,
+        "uids": []
+      }
+    },
+    "test": {
+      "A": {
+        "gated": 0,
+        "gated_relevant": 0,
+        "uids": []
+      },
+      "B": {
+        "gated": 28,
+        "gated_relevant": 0,
+        "uids": []
+      },
+      "C": {
+        "gated": 28,
+        "gated_relevant": 0,
+        "uids": []
+      },
+      "D": {
+        "gated": 26,
+        "gated_relevant": 0,
+        "uids": []
+      }
+    }
+  },
+  "fit_c": {
+    "weights": {
+      "relevance": 30,
+      "format": 20,
+      "freshness": 15,
+      "money": 15,
+      "clarity": 10
+    },
+    "metrics": {
+      "precision@10": 1.0,
+      "precision@20": 1.0,
+      "ndcg@10": 1.0,
+      "recall@20": 0.5882,
+      "junk@10": 0.0,
+      "junk@10_by_class": {},
+      "relevant": 34,
+      "visible": 36,
+      "labelled@10": 10,
+      "unlabelled@10": 0
+    },
+    "objective": [
+      1.0,
+      1.0,
+      1.0,
+      0.5882,
+      0
+    ],
+    "evaluated": 2500,
+    "train": 60,
+    "now": "2026-11-22T03:00:00+00:00",
+    "version": "ranking/scorers/1",
+    "tied_sets": 2468
+  },
+  "significance": {
+    "A": {
+      "precision@10": 0.0,
+      "hits@10": 0,
+      "wilson": [
+        0.0,
+        0.2775
+      ],
+      "vs_B": {
+        "only_this": 0,
+        "only_B": 9,
+        "p": 0.0039
+      }
+    },
+    "B": {
+      "precision@10": 0.9,
+      "hits@10": 9,
+      "wilson": [
+        0.5958,
+        0.9821
+      ],
+      "vs_B": null
+    },
+    "C": {
+      "precision@10": 0.9,
+      "hits@10": 9,
+      "wilson": [
+        0.5958,
+        0.9821
+      ],
+      "vs_B": {
+        "only_this": 0,
+        "only_B": 0,
+        "p": 1.0
+      }
+    },
+    "D": {
+      "precision@10": 0.8,
+      "hits@10": 8,
+      "wilson": [
+        0.4902,
+        0.9433
+      ],
+      "vs_B": {
+        "only_this": 0,
+        "only_B": 1,
+        "p": 1.0
+      }
+    }
+  },
+  "sensitivity": [
+    {
+      "now": "2026-11-22T00:00:00+00:00",
+      "A": {
+        "precision@10": 0.0,
+        "ndcg@10": 0.0,
+        "junk@10": 1.0,
+        "recall@20": 0.0
+      },
+      "B": {
+        "precision@10": 0.9,
+        "ndcg@10": 0.9337,
+        "junk@10": 0.1,
+        "recall@20": 1.0
+      },
+      "C": {
+        "precision@10": 0.9,
+        "ndcg@10": 0.9337,
+        "junk@10": 0.1,
+        "recall@20": 1.0
+      },
+      "D": {
+        "precision@10": 0.8,
+        "ndcg@10": 0.858,
+        "junk@10": 0.2,
+        "recall@20": 1.0
+      }
+    },
+    {
+      "now": "2026-11-22T04:30:00+00:00",
+      "A": {
+        "precision@10": 0.0,
+        "ndcg@10": 0.0,
+        "junk@10": 1.0,
+        "recall@20": 0.0
+      },
+      "B": {
+        "precision@10": 0.9,
+        "ndcg@10": 0.9337,
+        "junk@10": 0.1,
+        "recall@20": 1.0
+      },
+      "C": {
+        "precision@10": 0.9,
+        "ndcg@10": 0.9337,
+        "junk@10": 0.1,
+        "recall@20": 1.0
+      },
+      "D": {
+        "precision@10": 0.8,
+        "ndcg@10": 0.858,
+        "junk@10": 0.2,
+        "recall@20": 1.0
+      }
+    },
+    {
+      "now": "2026-11-23T00:00:00+00:00",
+      "A": {
+        "precision@10": 0.0,
+        "ndcg@10": 0.0,
+        "junk@10": 1.0,
+        "recall@20": 0.0
+      },
+      "B": {
+        "precision@10": 0.8,
+        "ndcg@10": 0.863,
+        "junk@10": 0.2,
+        "recall@20": 1.0
+      },
+      "C": {
+        "precision@10": 0.8,
+        "ndcg@10": 0.863,
+        "junk@10": 0.2,
+        "recall@20": 1.0
+      },
+      "D": {
+        "precision@10": 0.8,
+        "ndcg@10": 0.8572,
+        "junk@10": 0.2,
+        "recall@20": 1.0
+      }
+    },
+    {
+      "now": "2026-11-29T00:00:00+00:00",
+      "A": {
+        "precision@10": 0.0,
+        "ndcg@10": 0.0,
+        "junk@10": 1.0,
+        "recall@20": 0.0
+      },
+      "B": {
+        "precision@10": 0.8,
+        "ndcg@10": 0.8415,
+        "junk@10": 0.2,
+        "recall@20": 1.0
+      },
+      "C": {
+        "precision@10": 0.8,
+        "ndcg@10": 0.8415,
+        "junk@10": 0.2,
+        "recall@20": 1.0
+      },
+      "D": {
+        "precision@10": 0.6,
+        "ndcg@10": 0.7116,
+        "junk@10": 0.4,
+        "recall@20": 1.0
+      }
+    }
+  ],
+  "decision": {
+    "baseline_row": "A (legacy feed order)",
+    "baseline_recall@20": 0.5,
+    "baseline_precision@10": 0.4,
+    "score_only_baseline_precision@10": 0.0,
+    "score_only_baseline_recall@20": 0.0,
+    "eligible": [
+      "B",
+      "C",
+      "D"
+    ],
+    "excluded": [
+      "A"
+    ],
+    "best_precision@10": 0.9,
+    "tied_at_best": [
+      "B",
+      "C"
+    ],
+    "chosen": "B",
+    "rule": "лучший precision@10; при равенстве — более простой вариант",
+    "note": "precision@10 делят B, C (0.900) — оставлен B: та же формула без шага подбора весов, то есть усложнение не оправдано"
+  },
+  "changed_files": [
+    "reports/ranking_comparison.md (new, отчёт)",
+    "reports/ranking_comparison.json (new, те же числа машиночитаемо)",
+    "tools/ranking_comparison_report.py (new, генератор отчёта)",
+    "tests/test_ranking_comparison_report.py (new, 19 тестов на отчёт)",
+    "tools/__init__.py (new, чтобы тест мог импортировать генератор)"
+  ],
+  "remaining": [
+    "Выбран B; прод-код (`radar/scoring.py`, порядок ленты) не менялся — закрепить B в проде отдельной задачей, если это нужно.",
+    "`radar/ranking_compare.v2_rank` сортирует лид, пропущенный открытыми воротами, в конец (`order_key` начинается с флага gated), поэтому строка D из того модуля недостоверна — исправление отдельной задачей.",
+    "Проверка на живом трафике (реальные отклики и исходы) не входила в задачу: здесь только офлайн-метрики на ручной разметке.",
+    "Веса C в конфиг не писались намеренно (C не выбран); если понадобится пересмотреть, набор весов зафиксирован в этом отчёте и в JSON."
+  ],
+  "limits": {
+    "test_size": "Frozen test — 40 лидов, из них 10 релевантных: один лид в топ-10 сдвигает precision@10 на 0.100, поэтому статистически надёжна только разница в несколько лидов; разница в один лид обсуждается как шум, а не как победа.",
+    "train_size": "Веса C подбирались на golden60 (34 релевантных из 60): подбор не различает веса, поэтому C не может считаться «обученным лучше» — он просто повторил ручные веса.",
+    "gates": "D — не «без ворот», а «только структурные»: resume, offer, expired, not_1c остаются, потому что это факты о публикации, а не эвристики.",
+    "baseline": "A в едином интерфейсе — score-only; прежний порядок ленты восстановлен отдельной строкой через `radar.ranking_compare.legacy_order`.",
+    "frozen": "Frozen test израсходован этим отчётом: подбирать на нём что-либо после этого нельзя, для следующего сравнения нужен новый набор."
+  }
+}

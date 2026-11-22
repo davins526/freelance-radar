@@ -1,5 +1,7 @@
 {
   "name": "ranking_frozen_test_ids",
+  "frozen_at": "2026-11-22",
+  "freeze_marker": "TUNE ON THIS SET IS FORBIDDEN",
   "description": "Список test-id для QA: ровно эти uid входят в ranking_frozen_test.json.",
   "count": 40,
   "relevant": 10,

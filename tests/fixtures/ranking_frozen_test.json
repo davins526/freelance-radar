@@ -1,18 +1,41 @@
 {
   "name": "ranking_frozen_test",
-  "description": "Замороженный test-набор для сравнения алгоритмов ранжирования: 40 лидов, которых нет в ranking_golden.json (train) и нет в source_audit.json. Стратифицированная выборка: все 10 релевантных лидов пула + 30 нерелевантных, выбранных random.Random(20261122) из остальных 106. Разметка зафиксирована до сравнения и не меняется; подбор весов на нём запрещён.",
+  "frozen_at": "2026-11-22",
+  "freeze_marker": "TUNE ON THIS SET IS FORBIDDEN",
+  "status": "frozen",
+  "description": "ЗАМОРОЖЕННЫЙ TEST-НАБОР (freeze 2026-11-22). TUNE ON THIS SET IS FORBIDDEN. 40 лидов для сравнения алгоритмов ранжирования; train — ranking_golden.json (60 лидов), пересечение с ним запрещено и проверяется скриптом. Рамка: ручная разметка пула из t_d026f6cd — ranking_pool_labelled.json (116 лидов, размечены DEV 2026-11-22), из неё исключены все uid golden60 и все uid source_audit.json. Стратегия: все 10 релевантных лидов пула + 30 нерелевантных, взятых random.Random(20261122) из остальных 106 (стратификация ради устойчивости метрики: базовая доля релевантных в пуле 0.086, в наборе 0.25). Разметка зафиксирована до запуска сравнения и не меняется: подбор весов, порогов и правил ворот на этом наборе запрещён — веса подбираются только на train.",
   "criterion": {
     "1": "разработка/доработка/интеграция/консультация/восстановление/администрирование 1С, разово или проектно (включая частичную занятость, если это 1С-специалист)",
     "0": "резюме, услуги/реклама/аренда, штатная вакансия вне 1С, не-1С, чужая роль (бухгалтер, оператор, преподаватель, продавец, курьер), чужая компетенция (ИИ/веб/дизайн)"
   },
   "sampling": {
-    "frame": "ranking_pool_labelled.json (116 лидов)",
+    "frame": "ranking_pool_labelled.json (116 лидов, разметка t_d026f6cd)",
+    "excluded": [
+      "ranking_golden.json (train, 60 лидов)",
+      "source_audit.json"
+    ],
     "seed": 20261122,
-    "strategy": "all relevant + 30 seeded random irrelevant",
-    "base_rate": 0.086
+    "strategy": "all 10 relevant + 30 seeded random irrelevant",
+    "base_rate_pool": 0.086,
+    "base_rate_test": 0.25,
+    "composition": {
+      "не подходит: не-1С": 17,
+      "не подходит: услуги/реклама/микрозадачи": 4,
+      "не подходит: штатная вакансия / чужая роль": 9,
+      "подходит: 1С-разработка/консалтинг": 10
+    },
+    "sources": {
+      "fl": 9,
+      "freelance_ru": 3,
+      "freelancehunt": 10,
+      "hh": 18
+    },
+    "resume_coverage": "резюме в наборе нет: все размеченные резюме лежат в train (golden60) и source_audit.json, а test не должен с ними пересекаться; класс «резюме» проверяется на train и в false_gate_sample.json (QA-набор отсечённых публикаций)"
   },
   "now": "2026-11-22T04:30:00+00:00",
   "train_fixture": "ranking_golden.json",
+  "forbidden": "TUNE ON THIS SET IS FORBIDDEN",
+  "identity": "uid = <source>:<content_hash[:10]> (sha256 от title+description, тот же ключ, что radar.crm использует для идемпотентности) — единственная идентичность строки. id — кэш строки в снимке БД: 28 из 116 лидов пула в текущей БД отсутствуют, поэтому id может быть null и никогда не используется как идентичность (см. radar/fixtures.py).",
   "items": [
     {
       "uid": "fl:88eb1da0bc",
@@ -35,7 +58,9 @@
       "label_reason": "не-1С: телеграм-бот магазина",
       "content_hash": "88eb1da0bc05ddade92045f358745bad74a0d42ba06bfd50730327c777b2c28d",
       "historical_id": 65,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: телеграм-бот магазина",
+      "frozen": true
     },
     {
       "uid": "fl:8606a8739b",
@@ -58,7 +83,9 @@
       "label_reason": "не-1С: телеграм-бот",
       "content_hash": "8606a8739b152e9fdb7e979fe17bf18a233c7dbde63cac023e8ae60fee70ccee",
       "historical_id": 86,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: телеграм-бот",
+      "frozen": true
     },
     {
       "uid": "fl:f218e25fd2",
@@ -81,7 +108,9 @@
       "label_reason": "не-1С: DevOps/Android-стенд",
       "content_hash": "f218e25fd203505e0d0609d8199162b3fe69dbc61bd584c0efe9f3c5b43c484a",
       "historical_id": 58,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: DevOps/Android-стенд",
+      "frozen": true
     },
     {
       "uid": "fl:fe53689b1a",
@@ -104,7 +133,9 @@
       "label_reason": "не-1С: сбор данных",
       "content_hash": "fe53689b1a2a106511ec0cb4983924d01e10cf1ba8c753687a551e9b521e8362",
       "historical_id": 72,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: сбор данных",
+      "frozen": true
     },
     {
       "uid": "fl:94ad30f35c",
@@ -127,7 +158,9 @@
       "label_reason": "не-1С: архитектура ИИ-сервиса",
       "content_hash": "94ad30f35c007966303d07314c3a6c2f18019f5595e71611dcf44dff6c2109b0",
       "historical_id": 54,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: архитектура ИИ-сервиса",
+      "frozen": true
     },
     {
       "uid": "fl:c382738297",
@@ -150,7 +183,9 @@
       "label_reason": "запуск 1С:Кабинет сотрудника, проект",
       "content_hash": "c3827382977caac410e955650a7177c22a69cea71034d2674ac7055456be0299",
       "historical_id": 85,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "запуск 1С:Кабинет сотрудника, проект",
+      "frozen": true
     },
     {
       "uid": "fl:445dbbd832",
@@ -173,7 +208,9 @@
       "label_reason": "не-1С: Telegram Mini App",
       "content_hash": "445dbbd832553259a404cf164ec10f043d8e818ae705ef30236e7231fb371e5d",
       "historical_id": 105,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: Telegram Mini App",
+      "frozen": true
     },
     {
       "uid": "fl:ca3205e887",
@@ -196,7 +233,9 @@
       "label_reason": "не-1С: сети",
       "content_hash": "ca3205e88799be83811ff729e7f727df4f6d87ea86fb41baa3da3e21c95742a3",
       "historical_id": 59,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: сети",
+      "frozen": true
     },
     {
       "uid": "fl:c808d17929",
@@ -219,7 +258,9 @@
       "label_reason": "не-1С: прошивка оборудования",
       "content_hash": "c808d179292c904e8376bdf6984f5c41876f058b1f75b85138c83dc655a5ca30",
       "historical_id": 95,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: прошивка оборудования",
+      "frozen": true
     },
     {
       "uid": "freelance_ru:9aa4a7f5da",
@@ -242,7 +283,9 @@
       "label_reason": "не-1С: микрозадания/отзывы",
       "content_hash": "9aa4a7f5da5edb6cd6b36636ac939067566d16e98837db7e3a99d591450fe832",
       "historical_id": 118,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: микрозадания/отзывы",
+      "frozen": true
     },
     {
       "uid": "freelance_ru:2d55e59109",
@@ -265,7 +308,9 @@
       "label_reason": "не-1С: отзывы",
       "content_hash": "2d55e59109f6364955ee0244d516f8248a31321397025f1ae221269626e93fb6",
       "historical_id": 116,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: отзывы",
+      "frozen": true
     },
     {
       "uid": "freelance_ru:298e4668f2",
@@ -288,7 +333,9 @@
       "label_reason": "не-1С: микрозадания/отзывы",
       "content_hash": "298e4668f2d9e08daa06fe38561c7a4ab177c695946a20991c15a27515ccf592",
       "historical_id": 125,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: микрозадания/отзывы",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:8ed3e5b45f",
@@ -311,7 +358,9 @@
       "label_reason": "не-1С: продажи",
       "content_hash": "8ed3e5b45f99ea42bcbbc6ab23e0f70de07e9ea6e5996731f17cf2c9a682ae93",
       "historical_id": 53,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: продажи",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:d073f03b7c",
@@ -334,7 +383,9 @@
       "label_reason": "не-1С: пиксель-арт",
       "content_hash": "d073f03b7c92688eea6fc7b1525da6e58a13ed62d7f45e44fc5654b016ef6e64",
       "historical_id": 78,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: пиксель-арт",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:abe3187e9b",
@@ -357,7 +408,9 @@
       "label_reason": "не-1С: продвижение Telegram",
       "content_hash": "abe3187e9b5aea40678601e6d30fcc043b8ff2c4acc6e6f1a589301ab28c78e6",
       "historical_id": 58,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: продвижение Telegram",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:e48480e379",
@@ -380,7 +433,9 @@
       "label_reason": "не-1С: редактура",
       "content_hash": "e48480e379a48a28ad79719845f6c30d6087596a2e3bdff12e4b32ffdb76b51a",
       "historical_id": 64,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: редактура",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:1b6c3db48c",
@@ -403,7 +458,9 @@
       "label_reason": "не-1С: ГИС",
       "content_hash": "1b6c3db48ca6794c518e786668640a761ce6fcc99c32146de4c48b7e01191361",
       "historical_id": 73,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: ГИС",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:6d6dffa298",
@@ -426,7 +483,9 @@
       "label_reason": "не-1С: сайт",
       "content_hash": "6d6dffa298c5823c94b5020331127523f312e33ddcdae0cc7d2b7125c397375f",
       "historical_id": 61,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: сайт",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:92f6435239",
@@ -449,7 +508,9 @@
       "label_reason": "не-1С: видео",
       "content_hash": "92f6435239cda57320bd63f385a5ac4e4e8527ebfe0d1b0c8af4b92361602c8b",
       "historical_id": 55,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: видео",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:c6ad955130",
@@ -472,7 +533,9 @@
       "label_reason": "не-1С: дизайн",
       "content_hash": "c6ad95513088714509b52c53392656653958533c95c5a033846c609c9a77e648",
       "historical_id": 71,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: дизайн",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:9fcc71906a",
@@ -495,7 +558,9 @@
       "label_reason": "не-1С: проектирование изделий",
       "content_hash": "9fcc71906abc5aabb27e37b565bd59672fd23dae6f035968589dc60454eeeeed",
       "historical_id": 66,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "не-1С: проектирование изделий",
+      "frozen": true
     },
     {
       "uid": "freelancehunt:4dfb03a1be",
@@ -518,7 +583,9 @@
       "label_reason": "не-1С: сайт",
       "content_hash": "4dfb03a1bebdf53ad110b6dcdde999638991204636814851833214de5407bd19",
       "historical_id": 52,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "не-1С: сайт",
+      "frozen": true
     },
     {
       "uid": "hh:192de03899",
@@ -541,7 +608,9 @@
       "label_reason": "1С-разработчик, почасовая ставка",
       "content_hash": "192de0389939748bdf403dfaed157ba00037325d908eb6b539826040f87465cf",
       "historical_id": 90,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "1С-разработчик, почасовая ставка",
+      "frozen": true
     },
     {
       "uid": "hh:14b98b1e0c",
@@ -564,7 +633,9 @@
       "label_reason": "1С-разработчик, частичная занятость",
       "content_hash": "14b98b1e0c0b24b3d5e704b9b771ef35cb9b1f810cc26fd63d0f62ba5684ad65",
       "historical_id": 83,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "1С-разработчик, частичная занятость",
+      "frozen": true
     },
     {
       "uid": "hh:f29209e4fc",
@@ -587,7 +658,9 @@
       "label_reason": "1С-разработчик, частичная занятость",
       "content_hash": "f29209e4fc31ac2fa428814eba0ab83983d3cf5438a6cc6e1bc151ec8422d993",
       "historical_id": 32,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "1С-разработчик, частичная занятость",
+      "frozen": true
     },
     {
       "uid": "hh:d5c9181bf0",
@@ -610,7 +683,9 @@
       "label_reason": "чужая роль: бариста",
       "content_hash": "d5c9181bf0b53e79d9fd62ea33bbcfae144c179b8fc90d10dc50576a153847a6",
       "historical_id": 89,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "чужая роль: бариста",
+      "frozen": true
     },
     {
       "uid": "hh:eacfc029b3",
@@ -633,7 +708,9 @@
       "label_reason": "1С-разработчик, частичная занятость",
       "content_hash": "eacfc029b3f74320197b738f33b9a42aa15d3bd2dc74b68bf38691c82918a8e2",
       "historical_id": 84,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "1С-разработчик, частичная занятость",
+      "frozen": true
     },
     {
       "uid": "hh:c98fa5704c",
@@ -656,7 +733,9 @@
       "label_reason": "чужая роль: мерчандайзер",
       "content_hash": "c98fa5704c9c92c1cc5075af3ab70affdb8a5a8ffb1bc185f11ce0507b08d524",
       "historical_id": 31,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "чужая роль: мерчандайзер",
+      "frozen": true
     },
     {
       "uid": "hh:ddfbf43d93",
@@ -679,7 +758,9 @@
       "label_reason": "чужая роль: аналитик/бухгалтер 1С, не разработка",
       "content_hash": "ddfbf43d930fe3532f34bde5de9821fa6bc2ae2135847928f0a0fed6f24a45f2",
       "historical_id": 79,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "чужая роль: аналитик/бухгалтер 1С, не разработка",
+      "frozen": true
     },
     {
       "uid": "hh:cc33dea6b4",
@@ -702,7 +783,9 @@
       "label_reason": "чужая роль: инженер",
       "content_hash": "cc33dea6b48100772d3969caefe39198d13128cdc091c308d8949a6373fbccd1",
       "historical_id": 220,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "чужая роль: инженер",
+      "frozen": true
     },
     {
       "uid": "hh:48b5672373",
@@ -725,7 +808,9 @@
       "label_reason": "архитектор 1С, частичная занятость",
       "content_hash": "48b56723733860d610c9167fac16cffc7918d1ded5a858dea615083d20617c5f",
       "historical_id": 88,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "архитектор 1С, частичная занятость",
+      "frozen": true
     },
     {
       "uid": "hh:8611376e3e",
@@ -748,7 +833,9 @@
       "label_reason": "чужая роль: менеджер по продажам",
       "content_hash": "8611376e3ef355f9ee5a8fcb25b6b8c2abd4710fa3c7e92ad35956194ef2be9a",
       "historical_id": 195,
-      "id_resolved": true
+      "id_resolved": true,
+      "reason": "чужая роль: менеджер по продажам",
+      "frozen": true
     },
     {
       "uid": "hh:dab3e20863",
@@ -771,7 +858,9 @@
       "label_reason": "внедрение и сопровождение 1С",
       "content_hash": "dab3e20863ace4209ea69bf55611aee41bf0a07e1d67814fcffd3fa09b4d2a43",
       "historical_id": 48,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "внедрение и сопровождение 1С",
+      "frozen": true
     },
     {
       "uid": "hh:9904020d78",
@@ -794,7 +883,9 @@
       "label_reason": "1С-разработчик, частичная занятость",
       "content_hash": "9904020d7896a6cd8c8895f1e44f5f8bedf982a35e02561ce2a5fad68ae79269",
       "historical_id": 50,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "1С-разработчик, частичная занятость",
+      "frozen": true
     },
     {
       "uid": "hh:b48e2169d3",
@@ -817,7 +908,9 @@
       "label_reason": "чужая роль: бухгалтер",
       "content_hash": "b48e2169d352a43d95ecd43f2bfa7ec42e7556107774b8f2746a49a9bebb82cc",
       "historical_id": 76,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "чужая роль: бухгалтер",
+      "frozen": true
     },
     {
       "uid": "hh:faccfe50ce",
@@ -840,7 +933,9 @@
       "label_reason": "1С-разработчик, частичная занятость",
       "content_hash": "faccfe50cefc1ff083c49a5e9a8843c9041a036f8db4a6b9d282645b45efbc68",
       "historical_id": 47,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "1С-разработчик, частичная занятость",
+      "frozen": true
     },
     {
       "uid": "hh:1b3b7f6c53",
@@ -863,7 +958,9 @@
       "label_reason": "чужая роль: уборщик",
       "content_hash": "1b3b7f6c53f98c616fabf6097a30e1912100f4e0f0791405449a94e5618b3a87",
       "historical_id": 34,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "чужая роль: уборщик",
+      "frozen": true
     },
     {
       "uid": "hh:202a498af8",
@@ -886,7 +983,9 @@
       "label_reason": "чужая роль: бухгалтер",
       "content_hash": "202a498af8d7eb3bfa425f5972cf133f2bc9b763adde90aeebd741e0de4f77f8",
       "historical_id": 81,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "чужая роль: бухгалтер",
+      "frozen": true
     },
     {
       "uid": "hh:de9f298214",
@@ -909,7 +1008,9 @@
       "label_reason": "чужая роль: преподаватель 1С",
       "content_hash": "de9f298214400a2d30c205477af54873f5c6dc4a68623f343d930a73fad00427",
       "historical_id": 80,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "чужая роль: преподаватель 1С",
+      "frozen": true
     },
     {
       "uid": "hh:6367381834",
@@ -932,8 +1033,9 @@
       "label_reason": "проект перехода на 1С:КА 2.5",
       "content_hash": "63673818346f36dad5ca06dcffaf4956a19f81761488ddf7ad3823fe48f523bf",
       "historical_id": 46,
-      "id_resolved": false
+      "id_resolved": false,
+      "reason": "проект перехода на 1С:КА 2.5",
+      "frozen": true
     }
-  ],
-  "identity": "uid = <source>:<content_hash[:10]> (sha256 of title+description, the same key radar.crm uses for idempotency); url is canonical; id is a cache re-resolved against the database and is never used as identity."
+  ]
 }

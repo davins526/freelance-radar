@@ -37,6 +37,17 @@ RANK_COLUMNS = {'rank_score': 'REAL', 'rank_gate': "TEXT NOT NULL DEFAULT ''",
                 'rank_version': "TEXT NOT NULL DEFAULT ''",
                 'rank_factors': "TEXT NOT NULL DEFAULT '[]'",
                 'ranked_at': "TEXT NOT NULL DEFAULT ''"}
+# A human decision about one lead, kept apart from the ranking columns on purpose:
+# `rescore` rewrites every rank_* field on each pass, so a decision stored there would be
+# lost on the next recalculation. `rank_gate` keeps the reason forever, the override only
+# records that the operator disagreed with it.
+OVERRIDE_COLUMNS = {'gate_override': 'INTEGER NOT NULL DEFAULT 0',
+                    'gate_override_at': "TEXT NOT NULL DEFAULT ''"}
+# Membership of the two lists is one rule, used by every query (list, counts, chat):
+# a lead is in the feed when the gates let it through *or* a human returned it by hand,
+# and in the audit when a gate excluded it and no human returned it.
+FEED_MEMBER = "(COALESCE(rank_gate,'')='' OR COALESCE(gate_override,0)=1)"
+AUDIT_MEMBER = "(COALESCE(rank_gate,'')<>'' AND COALESCE(gate_override,0)=0)"
 RANK_REFRESH_MINUTES = 15
 # How a CRM action maps onto the ranking outcome that the calibration reads.
 STATUS_OUTCOMES = {'applied': 'outreach', 'contacted': 'customer_replied',
@@ -131,6 +142,9 @@ class Store:
         """Add the ranking columns/tables and fill them, without touching existing rows."""
         columns = {r[1] for r in con.execute('PRAGMA table_info(leads)')}
         for field, definition in RANK_COLUMNS.items():
+            if field not in columns:
+                con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
+        for field, definition in OVERRIDE_COLUMNS.items():
             if field not in columns:
                 con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
         con.execute('''CREATE TABLE IF NOT EXISTS ranking_weights (
@@ -274,8 +288,10 @@ class Store:
             scores = [row[0] for row in con.execute(
                 'SELECT rank_score FROM leads WHERE rank_score IS NOT NULL ORDER BY rank_score')]
             gates = dict(con.execute(
-                "SELECT rank_gate,COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')<>'' GROUP BY 1"))
+                "SELECT rank_gate,COUNT(*) FROM leads WHERE " + AUDIT_MEMBER + " GROUP BY 1"))
             total = con.execute('SELECT COUNT(*) FROM leads').fetchone()[0]
+            overridden = con.execute(
+                'SELECT COUNT(*) FROM leads WHERE COALESCE(gate_override,0)=1').fetchone()[0]
             outcomes = dict(con.execute('''SELECT json_extract(details,'$.outcome'),COUNT(DISTINCT lead_id)
                 FROM lead_events WHERE type='rank_outcome' GROUP BY 1'''))
             exposures = con.execute('SELECT COUNT(*) FROM ranking_exposures WHERE version=?',
@@ -291,7 +307,7 @@ class Store:
         return {
             'version': label, 'formula': scoring.VERSION, 'weights': current,
             'risk_max': scoring.risk_max(), 'weights_history': history,
-            'total': total, 'gated': sum(gates.values()),
+            'total': total, 'gated': sum(gates.values()), 'overridden': overridden,
             'gates': {code: {'label': scoring.GATES.get(code, code), 'count': count}
                       for code, count in gates.items()},
             'distribution': {'min': scores[0] if scores else None, 'p50': quantile(.5),
@@ -328,6 +344,9 @@ class Store:
             'gate_label': scoring.GATES.get(out.get('rank_gate') or '', ''),
             'explanation': out.get('rank_explanation') or '',
             'factors': out.get('rank_factors') or [], 'ranked_at': out.get('ranked_at') or '',
+            # A human returned this lead to the feed although the gate still says why not.
+            'override': bool(out.get('gate_override')),
+            'override_at': out.get('gate_override_at') or '',
         }
         qualification = out['qualification'] if isinstance(out['qualification'], dict) else {}
         # One shared resolver for the API payload and the SQL filters (see radar/taskkind.py).
@@ -516,14 +535,20 @@ class Store:
             conditions.append(f"{NO_SIGNAL}='no_signal'")
         elif route == 'audit':
             # Everything the hard gates kept out of the feed, with the reason preserved.
-            conditions.append("COALESCE(rank_gate,'')<>''")
+            # A lead a human returned to the feed is not in the audit any more.
+            conditions.append(AUDIT_MEMBER)
             if gate:
                 conditions.append('rank_gate=?'); args.append(gate)
         elif route == 'feed':
             conditions.append(f"{EFFECTIVE_ROUTE}<>'REJECT'")
-            conditions.append("COALESCE(rank_gate,'')=''")
+            conditions.append(FEED_MEMBER)
             if flag('RADAR_MVP_ENABLED'):
-                conditions.append(f"(COALESCE({NO_SIGNAL},'')<>'no_signal' OR {EFFECTIVE_ROUTE}<>'')")
+                # A hand-restored lead is the operator asserting there *is* a signal: the
+                # intake verdict was written at collection time and never revisited, so
+                # without this exception 161 of the 193 audited leads would leave the audit
+                # and still not appear in the feed.
+                conditions.append(f"(COALESCE({NO_SIGNAL},'')<>'no_signal' OR {EFFECTIVE_ROUTE}<>''"
+                                  " OR COALESCE(gate_override,0)=1)")
         if not include_duplicates and source == 'all':
             conditions.append('''NOT EXISTS(SELECT 1 FROM lead_identity i JOIN leads m ON m.id=i.master_id
                 WHERE i.lead_id=leads.id AND i.master_id<>i.lead_id
@@ -592,8 +617,7 @@ class Store:
             self._fold(con)
             where, args = self._lead_filter(route='feed', live_only=True, include_duplicates=False)
             total = con.execute('SELECT COUNT(*) FROM leads').fetchone()[0]
-            gated = con.execute(
-                "SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')<>''").fetchone()[0]
+            gated = con.execute('SELECT COUNT(*) FROM leads WHERE ' + AUDIT_MEMBER).fetchone()[0]
             feed = con.execute('SELECT COUNT(*) FROM leads' + where, args).fetchone()[0]
         return {'total': total, 'gated': gated, 'feed': feed}
 
@@ -626,7 +650,7 @@ class Store:
         # Deterministic feed order: gate, explainable score, then freshness, then budget.
         # The previous heuristic `score` remains the fallback for rows scored by an older
         # database that has not been rescored yet.
-        ranked = (f"CASE WHEN COALESCE(rank_gate,'')='' THEN 0 ELSE 1 END,"
+        ranked = (f"CASE WHEN {FEED_MEMBER} THEN 0 ELSE 1 END,"
                   f"COALESCE(rank_score,score) DESC,{published} DESC,"
                   f"COALESCE(salary_to,salary_from,0) DESC,COALESCE(commercial_rank,-1) DESC,id DESC")
         order = {'score': ranked, 'newest': f'{published} DESC,id DESC',
@@ -977,6 +1001,42 @@ class Store:
                 crm.add_event(con,lead_id,'qualification_reviewed',{'before':row[0],'after':route},'user')
                 self._update_rank(con,lead_id)
             return True
+
+    def set_gate_override(self, lead_id, restore):
+        """Return an audited lead to the feed by hand, or take it back to the audit.
+
+        The decision is stored in its own column, never in ``rank_gate``: the reason the
+        gates excluded the lead stays readable forever, and :meth:`rescore` (which rewrites
+        every ``rank_*`` field on each pass) cannot undo the choice. Both transitions write
+        one ``lead_events`` row, so the history shows when the lead left the feed and when it
+        came back. Idempotent: repeating the same decision changes nothing and adds no event.
+        """
+        if self.read_only:
+            raise ValueError('Тестовая учётная запись: только просмотр')
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('''SELECT id,demo,rank_gate,rank_explanation,gate_override,
+                COALESCE(NULLIF(manual_route,''),route) effective_route
+                FROM leads WHERE id=?''', (lead_id,)).fetchone()
+            if not row or row['demo']:
+                return None
+            gate = row['rank_gate'] or ''
+            if restore and not gate:
+                raise ValueError('Лид не в аудите: исключающей причины нет')
+            if restore and row['effective_route'] == 'REJECT' and not row['gate_override']:
+                # The qualification decision is authoritative: a lead the team rejected does
+                # not return to the feed by a gate override alone.
+                raise ValueError('Лид отклонён решением команды (REJECT): сначала верните его '
+                                 'в KEEP или REVIEW в разделе «Разбор»')
+            if bool(row['gate_override']) != bool(restore):
+                con.execute('UPDATE leads SET gate_override=?,gate_override_at=? WHERE id=?',
+                            (1 if restore else 0, crm.utcnow(), lead_id))
+                crm.add_event(con, lead_id,
+                              'gate_override_restored' if restore else 'gate_override_removed',
+                              {'gate': gate, 'gate_label': scoring.GATES.get(gate, ''),
+                               'explanation': row['rank_explanation'] or ''}, 'user')
+            updated = con.execute('SELECT * FROM leads WHERE id=?', (lead_id,)).fetchone()
+        return self.unpack(updated)
 
     @staticmethod
     def _queue_classification(con, lead_id):
@@ -1366,6 +1426,8 @@ class Store:
                 (SELECT 1 FROM lead_identity i WHERE i.lead_id=l.id AND i.master_id<>i.lead_id)''').fetchone()[0]
             result['decisions'] = {r[0]:r[1] for r in con.execute(f"SELECT {EFFECTIVE_ROUTE},COUNT(*) FROM leads WHERE {EFFECTIVE_ROUTE}<>'' GROUP BY 1")}
             result['dossiers'] = con.execute("SELECT COUNT(*) FROM leads WHERE dossier<>'{}'").fetchone()[0]
+            result['overridden'] = con.execute(
+                'SELECT COUNT(*) FROM leads WHERE COALESCE(gate_override,0)=1').fetchone()[0]
             result['revision'] = con.execute('SELECT COALESCE(MAX(id),0) FROM lead_events').fetchone()[0]
             result['outcomes'] = self.outcome_summary()
             result['outreach'] = self.outreach_metrics()

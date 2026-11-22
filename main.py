@@ -440,7 +440,11 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             if path == '/api/export.json':
                 # The export is the full audit trail, not the feed; `gated` makes the
                 # difference explicit instead of leaving it to `rank_gate` inspection (QA D-9).
-                rows = [dict(row, gated=bool(row.get('rank_gate')))
+                # `gate_override`/`in_feed` keep a hand-restored lead reproducible: the reason
+                # it was excluded is exported next to the decision that put it back.
+                rows = [dict(row, gated=bool(row.get('rank_gate')),
+                             gate_override=int(bool(row.get('gate_override'))),
+                             in_feed=not row.get('rank_gate') or bool(row.get('gate_override')))
                         for row in store.list(sort='newest', limit=None) if row]
                 self.headers_base(200, 'application/json; charset=utf-8', filename='radar-project-leads.json')
                 return self.wfile.write(json.dumps(rows, ensure_ascii=False, indent=2).encode('utf-8'))
@@ -452,6 +456,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 # distinguishes the 337 exported rows from the 138 the feed shows (QA D-9).
                 cols = ['id', 'source', 'demo', 'title', 'employer', 'url', 'published_at', 'score', 'task_type',
                         'effective_task_type', 'task_kind_source', 'rank_score', 'rank_gate', 'gated',
+                        'gate_override', 'in_feed', 'gate_override_at',
                         'rank_explanation', 'config_names', 'config_kind', 'project_type', 'complexity',
                         'status', 'favorite', 'salary_from', 'salary_to', 'currency', 'risks']
                 w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore', delimiter=';')
@@ -459,7 +464,9 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 for item in rows:
                     if not item:
                         continue
-                    item = dict(item, gated=int(bool(item.get('rank_gate'))))
+                    item = dict(item, gated=int(bool(item.get('rank_gate'))),
+                                gate_override=int(bool(item.get('gate_override'))),
+                                in_feed=int(not item.get('rank_gate') or bool(item.get('gate_override'))))
                     w.writerow({k: ', '.join(item[k]) if isinstance(item.get(k), list) else item.get(k, '') for k in cols})
                 self.headers_base(200, 'text/csv; charset=utf-8', filename='radar-project-leads.csv')
                 return self.wfile.write(('\ufeff' + f.getvalue()).encode('utf-8'))
@@ -487,6 +494,16 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     if not store.review_route(lead_id,data['route']):
                         return self.respond({'error':'Лид не найден'},404)
                     return self.respond({'lead':store.get(lead_id)})
+                if m := re.fullmatch(r'/api/v1/leads/(\d+)/gate',path):
+                    # The rare manual decision: a gate kept the lead out, the operator
+                    # disagrees. `rank_gate` is never cleared — only the membership changes.
+                    lead_id = int(m.group(1))
+                    if set(data) != {'restore'} or not isinstance(data['restore'], bool):
+                        raise ValueError('Укажите restore: true — вернуть в ленту, false — убрать')
+                    lead = store.set_gate_override(lead_id, data['restore'])
+                    if lead is None:
+                        return self.respond({'error':'Лид не найден'},404)
+                    return self.respond({'lead':lead})
                 if m := re.fullmatch(r'/api/v1/leads/(\d+)',path):
                     lead_id=int(m.group(1))
                     if not data or set(data)-{'status','favorite'}:

@@ -401,6 +401,8 @@ h1, h2, h3, p { margin: 0; }
 
 /* Selection audit: the reason a publication never reached the main feed. */
 .gate-chip { border-style: dashed; border-color: #6d5a2f; color: #d8c48a; align-self: start; }
+/* Ручное решение оператора: лид в ленте, но причина исключения осталась в аудите. */
+.override-chip { border-color: #3f6b52; background: #16241c; color: #a9d8bb; align-self: start; }
 /* «Успеть сейчас»: единственная метка, которая требует действия сегодня. */
 .urgent-chip { border-color: #a3492f; background: #2b1712; color: #ffb59b; font-weight: 600; }
 .urgent-note { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #a3492f; border-radius: 8px; background: #2b1712; color: #ffcbb9; }

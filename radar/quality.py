@@ -36,6 +36,9 @@ from . import fixtures, ranking_eval, scoring
 FIXTURES = Path(__file__).resolve().parent.parent / 'tests' / 'fixtures'
 SAMPLES = ('ranking_golden.json', 'ranking_holdout.json', 'source_audit.json')
 FALSE_GATE_FIXTURE = 'false_gate_sample.json'
+# Confirmed non-orders collected from the audit, per gate. The feed must never show one:
+# this is the negative sample a future calibration measures ``false_positive`` on.
+NEGATIVE_FIXTURE = 'negative_examples.json'
 MIN_PRECISION = 0.90
 MIN_RECALL = 0.80
 MAX_SOURCE_NOISE = 0.10
@@ -137,6 +140,36 @@ def false_gate_report():
     }
 
 
+def negative_report():
+    """``false_positive`` по воротам: подтверждённые не-заказы, которые ворота пропустили.
+
+    Каждый пример — публикация, про которую человек подтвердил, что это не заказ, и
+    которую текущие ворота обязаны держать вне ленты. Если правило ослабнет, пример
+    вернётся в ленту: ``false_positive`` станет больше нуля, а ``returned`` назовёт
+    конкретные публикации. Метрика считается по причине, поэтому видно, какая именно
+    ворота перестала работать, а не только «что-то сломалось».
+    """
+    payload = load(NEGATIVE_FIXTURE)
+    items = [item for item in payload['items'] if not item.get('demo')]
+    by_gate, returned = {}, []
+    for item in items:
+        expected = item['gate']
+        row = by_gate.setdefault(expected, {'gate': expected,
+                                            'label': scoring.GATES.get(expected, expected),
+                                            'total': 0, 'passed': 0})
+        row['total'] += 1
+        if not _gate(item):
+            row['passed'] += 1
+            returned.append({'id': item.get('id'), 'uid': item.get('uid'),
+                             'source': item.get('source'), 'title': item.get('title', ''),
+                             'gate': expected, 'origin': item.get('origin', '')})
+    total, passed = len(items), len(returned)
+    return {'fixture': NEGATIVE_FIXTURE, 'total': total, 'passed': passed,
+            'false_positive': round(passed / total, 4) if total else 0.0,
+            'by_gate': {code: by_gate[code] for code in sorted(by_gate)},
+            'returned': returned}
+
+
 def source_table(samples=SAMPLES):
     """«Собрано → релевантных → в ленте → мусора в ленте» per source over all samples."""
     rows = {}
@@ -191,7 +224,7 @@ def report(store=None):
     measured = _measured()
     criteria = list(measured['criteria'])
     payload = {'samples': measured['samples'], 'sources': measured['sources'],
-               'false_gate': measured['false_gate'],
+               'false_gate': measured['false_gate'], 'negative': measured['negative'],
                'criteria': criteria, 'ranking': {'version': scoring.version_label()}}
     if store is not None:
         payload['live'] = live(store)
@@ -220,12 +253,18 @@ def _measured():
     samples = {name: evaluate_sample(name) for name in SAMPLES}
     table = source_table()
     false_gate = false_gate_report()
+    negative = negative_report()
     criteria = []
     if false_gate['gated_after'] or false_gate['gated_before']:
         criteria.append({'criterion': f"false_gate_rate ({FALSE_GATE_FIXTURE})",
                          'value': false_gate['false_gate_rate'],
                          'threshold': MAX_FALSE_GATE_RATE,
                          'ok': false_gate['false_gate_rate'] <= MAX_FALSE_GATE_RATE})
+    if negative['total']:
+        # Threshold is exact: a confirmed non-order must never reach the feed.
+        criteria.append({'criterion': f"false_positive ({NEGATIVE_FIXTURE})",
+                         'value': negative['false_positive'], 'threshold': 0.0,
+                         'ok': negative['passed'] == 0})
     for name, sample in samples.items():
         if sample['visible'] and sample['precision'] is not None:
             criteria.append({'criterion': f'precision ({name})', 'value': sample['precision'],
@@ -238,7 +277,7 @@ def _measured():
             criteria.append({'criterion': f"noise in feed ({row['source']})", 'value': row['noise_in_feed'],
                              'threshold': MAX_SOURCE_NOISE, 'ok': row['noise_in_feed'] <= MAX_SOURCE_NOISE})
     return {'samples': samples, 'sources': table, 'false_gate': false_gate,
-            'criteria': criteria}
+            'negative': negative, 'criteria': criteria}
 
 
 def summary(store=None):
@@ -249,6 +288,7 @@ def summary(store=None):
                                'labelled': sample['labelled'], 'visible': sample['visible']}
                         for name, sample in payload['samples'].items()},
             'false_gate_rate': payload['false_gate']['false_gate_rate'],
+            'false_positive': payload['negative']['false_positive'],
             'sources': [{'source': row['source'], 'in_feed': row['in_feed'],
                          'noise_in_feed': row['noise_in_feed']} for row in payload['sources']],
             'ranking': payload['ranking']['version']}
@@ -304,6 +344,13 @@ def text_report(store=None):
     if gate['still_false']:
         lines.append('  всё ещё скрыто: ' + '; '.join(
             f"#{row['id']} {row['title'][:60]} ({row['gate']})" for row in gate['still_false']))
+    negative = payload['negative']
+    lines.append(f"отрицательные примеры: {negative['total']} подтверждённых не-заказов, "
+                 f"вернулось в ленту {negative['passed']} (false_positive {negative['false_positive']})")
+    if negative['returned']:
+        lines.append('  вернулись: ' + '; '.join(
+            f"#{row['id']} {row['title'][:50]} ({row['gate']}, {row['origin']})"
+            for row in negative['returned']))
     lines.append('')
     for item in payload['criteria']:
         mark = 'OK  ' if item['ok'] else 'FAIL'

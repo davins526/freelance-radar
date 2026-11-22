@@ -141,12 +141,16 @@
       : 'Оценка не рассчитана';
     const gateChip = ranking.gate
       ? `<span class="chip gate-chip" title="Не проходит в основную ленту">${escapeHtml(ranking.gate_label || ranking.gate)}</span>` : '';
+    // A hand-restored lead stays in the feed with its reason visible: the chip says the
+    // decision was the operator's, not the rule's.
+    const overrideChip = ranking.override
+      ? `<span class="chip override-chip" title="Возвращён в ленту вручную: отбор исключал его по причине «${escapeHtml(ranking.gate_label || ranking.gate)}»">возвращён вручную</span>` : '';
     // «Успеть сейчас»: дедлайн ближе суток и мало предложений — такие заказы уходят первыми.
     const urgentChip = item.urgent
       ? `<span class="chip urgent-chip" title="${escapeHtml(item.urgent.reason)}">Успеть сейчас</span>` : '';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
-      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? taskChip : ''}${urgentChip}${gateChip}</span></span>
+      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? taskChip : ''}${urgentChip}${gateChip}${overrideChip}</span></span>
       <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}" title="${escapeHtml(scoreTitle)}">${Number.isFinite(score) ? `${score}<span class="score-max">/100</span>` : '—'}</span></span>
       <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
@@ -276,10 +280,27 @@
       // and its contribution, so the user can see the logic and dispute it.
       const ranking = item.ranking || {};
       const rankingFactors = (ranking.factors || []).filter(f => f.known);
-      const rankingBlock = ranking.score != null ? `<details class="lead-disclosure"${ranking.gate ? ' open' : ''}>
-        <summary>${ranking.gate
+      const rankingSummary = ranking.override
+        ? `Возвращён вручную в ленту · отбор: ${escapeHtml(ranking.gate_label || ranking.gate)} · скор ${Number(ranking.score)}/100`
+        : ranking.gate
           ? `Почему не в ленте · ${escapeHtml(ranking.gate_label || ranking.gate)} · скор ${Number(ranking.score)}/100`
-          : `Почему наверху · ${Number(ranking.score)}/100`}</summary>
+          : `Почему наверху · ${Number(ranking.score)}/100`;
+      // The one manual path out of the audit: explicit, confirmed, and reversible. The
+      // reason stays in `rank_gate`, so nothing about the rule is rewritten here.
+      // A lead the team rejected (REJECT) does not return by this button: the qualification
+      // decision is separate, and the card says so instead of offering a failing action.
+      const rejected = item.route === 'REJECT';
+      const gateAction = runtime.mvp && !runtime.read_only && !item.demo
+        ? (ranking.override
+          ? '<button type="button" id="gate-remove" class="btn btn-secondary">Убрать из ленты</button>'
+          : ranking.gate && !rejected
+            ? '<button type="button" id="gate-restore" class="btn btn-secondary">Вернуть в ленту</button>'
+            : '')
+        : '';
+      const rankingBlock = ranking.score != null ? `<details class="lead-disclosure"${ranking.gate ? ' open' : ''}>
+        <summary>${rankingSummary}</summary>
+        ${ranking.override ? `<p class="crm-muted">Решение принято вручную${ranking.override_at ? ' ' + escapeHtml(ranking.override_at) : ''}: причина исключения сохранена в истории и в аудите.</p>` : ''}
+        ${ranking.gate && rejected && !ranking.override ? '<p class="crm-muted">Лид отклонён решением команды (REJECT). Чтобы вернуть его в ленту, сначала измените решение в разделе «Разбор».</p>' : ''}
         <p>${escapeHtml(ranking.explanation || 'Нет данных для объяснения')}</p>
         <ul class="ranking-factors">${rankingFactors.map(f => `<li><span>${escapeHtml(f.label)}</span> <span class="muted-text">вес ${f.weight}</span> <span>${f.value == null ? 'нет данных' : f.value}</span> <strong>${f.contribution > 0 ? '+' : ''}${Math.round(f.contribution)}</strong></li>`).join('')}</ul>
         <p class="crm-muted">Веса ${escapeHtml(ranking.version || '')} · неизвестный фактор не обнуляет оценку, его вес перераспределяется.</p>
@@ -311,6 +332,7 @@
           ${rankingBlock}
           <div class="lead-controls">
             ${link ? `<a class="btn btn-primary" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">Открыть объявление ↗</a>` : ''}
+            ${gateAction}
             <label class="lead-status">Статус <select id="status-select" aria-label="Статус лида">${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${item.status===k?'selected':''}>${v}</option>`).join('')}</select></label>
           </div>
           <h3>${item.description_excerpt ? 'Краткое описание' : 'Задача'}</h3>
@@ -478,8 +500,8 @@
             if (!status) {status=document.createElement('small');step.append(status)}
             status.textContent=label;
           }
-          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен',outreach_marked:'Отклик отмечен вручную',rank_outcome:'Исход для ранжирования',rank_top10_shown:'Показан в топ-10 ленты'};
-          historyList.innerHTML=results.items.length?results.items.map(e=>`<div class="history-item"><div class="history-title">${escapeHtml(names[e.type]||e.type)}</div><div class="history-meta">${escapeHtml(e.created_at)} · ${escapeHtml(e.actor)}</div><div class="history-details">${escapeHtml(e.details?.note||e.details?.error|| (e.details?.stage ? 'Этап: '+e.details.stage : ''))}</div></div>`).join(''):'<p class="crm-muted">История пока пустая.</p>';
+          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен',outreach_marked:'Отклик отмечен вручную',rank_outcome:'Исход для ранжирования',rank_top10_shown:'Показан в топ-10 ленты',gate_override_restored:'Возвращён в ленту вручную',gate_override_removed:'Убран из ленты вручную — снова в аудите'};
+          historyList.innerHTML=results.items.length?results.items.map(e=>`<div class="history-item"><div class="history-title">${escapeHtml(names[e.type]||e.type)}</div><div class="history-meta">${escapeHtml(e.created_at)} · ${escapeHtml(e.actor)}</div><div class="history-details">${escapeHtml(e.details?.note||e.details?.error|| (e.details?.stage ? 'Этап: '+e.details.stage : '') || (e.details?.gate_label ? 'Причина отбора: '+e.details.gate_label : ''))}</div></div>`).join(''):'<p class="crm-muted">История пока пустая.</p>';
         }catch(e){historyList.textContent='Не удалось загрузить историю';}
       }
       loadHistory();
@@ -487,6 +509,28 @@
         const select=event.currentTarget; select.disabled=true;
         try {await patchJson(`/api/v1/leads/${id}/qualification`,{route:select.value});if(select.isConnected)await openLead(id);await refresh();}
         catch(e){select.value=item.manual_route || '';toast(e.message,true)} finally{select.disabled=false}
+      });
+      // «Вернуть в ленту» / «Убрать из ленты»: a rare, explicit, reversible decision. The
+      // gate and its explanation are never edited — only the membership of the two lists.
+      async function setGateOverride(restore, button) {
+        button.disabled = true;
+        try {
+          await patchJson(`/api/v1/leads/${item.id}/gate`, {restore});
+          toast(restore ? 'Лид возвращён в ленту вручную' : 'Лид снова в аудите отбора');
+          if (card.isConnected) await openLead(id);
+          await refresh();
+          // The audit counter and the per-reason counts change on both transitions, even
+          // when the operator is looking at the feed.
+          loadRanking();
+        } catch(e){toast(e.message,true)} finally {button.disabled=false}
+      }
+      $('gate-restore')?.addEventListener('click', event=>{
+        if (!confirm('Вернуть лид в основную ленту? Причина исключения останется в аудите и истории.')) return;
+        setGateOverride(true, event.currentTarget);
+      });
+      $('gate-remove')?.addEventListener('click', event=>{
+        if (!confirm('Убрать лид из ленты и вернуть его в аудит отбора?')) return;
+        setGateOverride(false, event.currentTarget);
       });
       $('generate-draft')?.addEventListener('click',async event=>{
         const button=event.currentTarget; button.disabled=true;
@@ -838,6 +882,9 @@
       refreshId++;
       window.scrollTo(0,0);
     } else {
+      // The audit counter and the reason filter come from the ranking endpoint, so opening
+      // the tab through the navigation must refresh them, not only the route dropdown.
+      if (audit) loadRanking();
       refresh();
     }
   }

@@ -13,3 +13,6 @@ data/
 *.db
 .hh_app_token.json
 .vscode/
+
+# release binaries are built from a commit, never stored in git
+*.zip

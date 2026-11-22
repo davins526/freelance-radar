@@ -1,9 +1,9 @@
-Radar Project 0.5.2 — release
-Revision: f6fd67c (source) + release metadata
+Radar Project 0.5.3 — release
+Revision: 6390f3a (source) + release metadata
 Built: 2026-11-22
 Python: 3.11+
 Jev model: typesafe/jev-1.14
 DeepSeek model: deepseek-v4.1-flash-1017
 
-Acceptance evidence: docs/release-notes-0.5.2.md
+Acceptance evidence: docs/release-notes-0.5.3.md
 No API keys, databases or customer data are included in this archive.

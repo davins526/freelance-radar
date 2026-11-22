@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
-from radar import crm, dedup, background
+from radar import crm, dedup, background, lifecycle
 from radar import reply as reply_engine
 from radar.search import PROJECT_FORMAT, SMALL_PROJECT
 from radar.sources import URL_MIRROR_SOURCES, canonical_link, telegram_lead
@@ -48,6 +48,11 @@ OVERRIDE_COLUMNS = {'gate_override': 'INTEGER NOT NULL DEFAULT 0',
 # and in the audit when a gate excluded it and no human returned it.
 FEED_MEMBER = "(COALESCE(rank_gate,'')='' OR COALESCE(gate_override,0)=1)"
 AUDIT_MEMBER = "(COALESCE(rank_gate,'')<>'' AND COALESCE(gate_override,0)=0)"
+# The archive is a separate axis from the feed/audit split: an archived lead has left the
+# working feed but keeps every field, event and interaction. `archived_at` is the single
+# marker, so «в ленте» and «в архиве» can never both be true for one row.
+ACTIVE_MEMBER = "COALESCE(archived_at,'')=''"
+ARCHIVE_MEMBER = "COALESCE(archived_at,'')<>''"
 RANK_REFRESH_MINUTES = 15
 # How a CRM action maps onto the ranking outcome that the calibration reads.
 STATUS_OUTCOMES = {'applied': 'outreach', 'contacted': 'customer_replied',
@@ -128,6 +133,9 @@ class Store:
             crm.setup(con)
             dedup.setup(con)
             background.setup(con)
+            # Additive: `source_status`, `last_checked_at`, `closed_at`, `archived_at`,
+            # `archive_reason`, `keep_active` plus the fingerprint and run-log tables.
+            lifecycle.setup(con)
             con.execute('''CREATE TABLE IF NOT EXISTS commercial_events (
                 id INTEGER PRIMARY KEY, lead_id INTEGER NOT NULL REFERENCES leads(id) ON DELETE CASCADE,
                 kind TEXT NOT NULL, rub_minor INTEGER, minutes INTEGER, at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -348,6 +356,19 @@ class Store:
             'override': bool(out.get('gate_override')),
             'override_at': out.get('gate_override_at') or '',
         }
+        # Lifecycle: the fate of the publication and the archive decision travel with the
+        # row, so the card can explain both without a second request.
+        out['archive'] = {
+            'archived': bool(out.get('archived_at')),
+            'archived_at': out.get('archived_at') or '',
+            'reason': out.get('archive_reason') or '',
+            'reason_label': lifecycle.archive_reason_label(out.get('archive_reason') or ''),
+            'keep_active': bool(out.get('keep_active')),
+            'source_status': out.get('source_status') or 'unknown',
+            'last_checked_at': out.get('last_checked_at') or '',
+            'closed_at': out.get('closed_at') or '',
+        }
+        out['keep_active'] = bool(out.get('keep_active'))
         qualification = out['qualification'] if isinstance(out['qualification'], dict) else {}
         # One shared resolver for the API payload and the SQL filters (see radar/taskkind.py).
         out['effective_task_type'], out['task_kind_source'] = taskkind.resolve(
@@ -425,6 +446,21 @@ class Store:
                                     VALUES ({placeholders},?,?)''', values + [org_id, digest])
                 lead_id = int(cur.lastrowid)
                 crm.add_event(con,lead_id,'created',{'source':lead['source'],'external_id':lead['external_id']})
+                if not lead.get('demo'):
+                    # A publication that was purged earlier is recognised by its fingerprint
+                    # instead of arriving as a brand-new lead: deduplication and statistics
+                    # keep the history of that publication.
+                    known = con.execute('''SELECT id,source,external_id,purged_at,archive_reason
+                        FROM lead_fingerprints WHERE (source=? AND external_id=?)
+                        OR (canonical_url<>'' AND canonical_url=?) ORDER BY id LIMIT 1''',
+                        (lead['source'], lead['external_id'], url)).fetchone()
+                    if known:
+                        crm.add_event(con, lead_id, 'fingerprint_matched',
+                                      {'fingerprint_id': int(known['id']),
+                                       'source': known['source'],
+                                       'external_id': known['external_id'],
+                                       'purged_at': known['purged_at'],
+                                       'archive_reason': known['archive_reason'] or ''})
                 outcome = 'added'
             else:
                 lead_id = int(prev['id'])
@@ -440,6 +476,17 @@ class Store:
                              organization_id=?,content_hash=?,last_seen=CURRENT_TIMESTAMP
                              WHERE id=?''',
                              upvalues + [org_id,digest,lead_id])
+                if (prev['archived_at'] or '') and technical:
+                    # The publication changed on the board: the order is live again, so it
+                    # returns to the feed by itself. A re-collection of the *same* text does
+                    # not do this — otherwise an archived lead would bounce in and out of the
+                    # feed on every run of the collector.
+                    con.execute('''UPDATE leads SET archived_at='',archive_reason='',closed_at='',
+                                   source_status='active' WHERE id=?''', (lead_id,))
+                    crm.add_event(con, lead_id, 'restored',
+                                  {'reason': prev['archive_reason'] or '',
+                                   'reason_label': lifecycle.archive_reason_label(prev['archive_reason'] or ''),
+                                   'trigger': 'republication'})
                 if technical:
                     if prev['ai_analysis'] not in ('', '{}') and not con.execute(
                         'SELECT 1 FROM analysis_history WHERE lead_id=? AND model=? AND result=?',
@@ -527,9 +574,15 @@ class Store:
     @staticmethod
     def _lead_filter(search='', status='all', config='all', only_fav=False, *, source='all', project_only=False,
                      small_only=False, format_filter='', task_type='all', work_mode='all', route=None,
-                     include_duplicates=True, live_only=False, gate=''):
+                     include_duplicates=True, live_only=False, gate='', archive_reason=''):
         conditions=[]; args=[]
-        if route in ('KEEP', 'REVIEW', 'REJECT'):
+        if route == 'archive':
+            # The archive is its own list: reason is shown next to every row, and the feed
+            # never shows an archived lead.
+            conditions.append(ARCHIVE_MEMBER)
+            if archive_reason:
+                conditions.append('archive_reason=?'); args.append(archive_reason)
+        elif route in ('KEEP', 'REVIEW', 'REJECT'):
             conditions.append(f'{EFFECTIVE_ROUTE}=?'); args.append(route)
         elif route == 'intake':
             conditions.append(f"{NO_SIGNAL}='no_signal'")
@@ -549,6 +602,11 @@ class Store:
                 # and still not appear in the feed.
                 conditions.append(f"(COALESCE({NO_SIGNAL},'')<>'no_signal' OR {EFFECTIVE_ROUTE}<>''"
                                   " OR COALESCE(gate_override,0)=1)")
+        # Every working view (feed, decisions, audit, intake) shows live leads only; the
+        # archive is reached through its own filter. An explicit `route=None` (export,
+        # internal lookups) keeps the whole base, archived rows included.
+        if route is not None and route != 'archive':
+            conditions.append(ACTIVE_MEMBER)
         if not include_duplicates and source == 'all':
             conditions.append('''NOT EXISTS(SELECT 1 FROM lead_identity i JOIN leads m ON m.id=i.master_id
                 WHERE i.lead_id=leads.id AND i.master_id<>i.lead_id
@@ -1045,6 +1103,25 @@ class Store:
             return False
         return crm.add_job(con, lead_id, 'classify', crm.version_key(lead))['created']
 
+    # ------------------------------------------------------------------
+    # Lifecycle (radar/lifecycle.py): archive, restore, keep_active, delete
+    # ------------------------------------------------------------------
+    def archive_lead(self, lead_id, reason, actor='user'):
+        return lifecycle.archive(self, lead_id, reason, actor=actor)
+
+    def restore_lead(self, lead_id, actor='user'):
+        return lifecycle.restore(self, lead_id, actor=actor)
+
+    def set_keep_active(self, lead_id, value, actor='user'):
+        return lifecycle.set_keep_active(self, lead_id, value, actor=actor)
+
+    def delete_lead(self, lead_id, actor='user'):
+        """Physical deletion of one archived, history-free lead (fingerprint kept)."""
+        return lifecycle.delete_lead(self, lead_id, actor=actor)
+
+    def lifecycle_queue(self):
+        return lifecycle.queue_stats(self)
+
     def queue_existing_classifications(self):
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
@@ -1412,12 +1489,18 @@ class Store:
 
     def stats(self):
         with self.connect() as con:
-            row=con.execute(f'''SELECT COUNT(*) total, SUM(CASE WHEN COALESCE(rank_gate,'')='' AND ({EFFECTIVE_ROUTE}='KEEP' OR COALESCE(rank_score,score)>=60) THEN 1 ELSE 0 END) promising,
+            row=con.execute(f'''SELECT COUNT(*) total, SUM(CASE WHEN {ACTIVE_MEMBER} AND COALESCE(rank_gate,'')='' AND ({EFFECTIVE_ROUTE}='KEEP' OR COALESCE(rank_score,score)>=60) THEN 1 ELSE 0 END) promising,
                 SUM(CASE WHEN project_type='Проект / частичная' THEN 1 ELSE 0 END) projects,
                 SUM(CASE WHEN favorite=1 THEN 1 ELSE 0 END) favorites,
                 SUM(CASE WHEN demo=1 THEN 1 ELSE 0 END) demo,
                 SUM(CASE WHEN demo=0 THEN 1 ELSE 0 END) live FROM leads''').fetchone()
             result={k:int(row[k] or 0) for k in row.keys()}
+            result: dict = result
+            result['archived'] = con.execute('SELECT COUNT(*) FROM leads WHERE ' + ARCHIVE_MEMBER).fetchone()[0]
+            result['archive_reasons'] = {r[0] or 'other': r[1] for r in con.execute(
+                'SELECT archive_reason,COUNT(*) FROM leads WHERE ' + ARCHIVE_MEMBER + ' GROUP BY 1')}
+            result['feed'] = con.execute(f'''SELECT COUNT(*) FROM leads WHERE {ACTIVE_MEMBER}
+                AND {EFFECTIVE_ROUTE}<>'REJECT' AND {FEED_MEMBER}''').fetchone()[0]
             result['organizations']=con.execute('SELECT COUNT(*) FROM organizations').fetchone()[0]
             result['queued_jobs']=con.execute("SELECT COUNT(*) FROM processing_jobs WHERE status='queued'").fetchone()[0]
             result['classified'] = con.execute("SELECT COUNT(*) FROM leads WHERE verified_configs IS NOT NULL").fetchone()[0]

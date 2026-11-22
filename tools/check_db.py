@@ -29,12 +29,16 @@ def report(path: Path) -> tuple[bool, list[str]]:
         total = con.execute('SELECT COUNT(*) FROM leads').fetchone()[0]
         if 'rank_gate' in columns:
             override = 'COALESCE(gate_override,0)=1' if 'gate_override' in columns else '0'
+            archived = "COALESCE(archived_at,'')<>''" if 'archived_at' in columns else '0'
             demo = con.execute('SELECT COUNT(*) FROM leads WHERE demo=1').fetchone()[0] if 'demo' in columns else 0
             live = f' AND demo=0' if 'demo' in columns else ''
-            feed = con.execute(f"SELECT COUNT(*) FROM leads WHERE (COALESCE(rank_gate,'')='' OR {override}){live}").fetchone()[0]
+            feed = con.execute(f"SELECT COUNT(*) FROM leads WHERE (COALESCE(rank_gate,'')='' OR {override})"
+                               f" AND NOT ({archived}){live}").fetchone()[0]
             audit = con.execute(f"SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')<>'' AND {override}=0{live}").fetchone()[0]
+            in_archive = con.execute(f"SELECT COUNT(*) FROM leads WHERE {archived}{live}").fetchone()[0]
             demo_note = f' (демо {demo}, в счётчики ленты не входят)' if demo else ''
-            lines.append(f'Лидов: {total}{demo_note} · в ленте {feed} · в аудите отбора {audit}')
+            archive_note = f' · в архиве {in_archive}' if 'archived_at' in columns else ''
+            lines.append(f'Лидов: {total}{demo_note} · в ленте {feed} · в аудите отбора {audit}{archive_note}')
         else:
             lines.append(f'Лидов: {total} · схема старше ranking/2 (rank_gate нет)')
         if 'lead_events' in tables:

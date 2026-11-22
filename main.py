@@ -31,6 +31,7 @@ from radar.pipeline import process_batch, process_one
 from radar.settings import flag, cloud_allowed, number, database_path
 from radar.intake import describe as describe_intake
 from radar import background, consultant
+from radar import lifecycle
 from radar import scoring
 from radar.transport import ProviderError
 
@@ -343,6 +344,10 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
             if path == '/api/v1/quality':
                 from radar import quality
                 return self.respond(quality.report(store))
+            if path == '/api/v1/lifecycle':
+                # The queue behind the link checks: how many wait, how long, and when each
+                # source was last verified. Read-only.
+                return self.respond(store.lifecycle_queue())
             if path == '/api/v1/scheduler':
                 if runtime is None:
                     from radar.schedule import ScheduleConfig
@@ -375,12 +380,14 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 return self.respond({'name':APP_NAME,'version':VERSION,
                   'routes':{'GET':['/api/v1/sources','/api/v1/leads','/api/v1/leads/{id}','/api/v1/leads/{id}/history',
                                     '/api/v1/leads/{id}/intelligence','/api/v1/organizations/{id}','/api/v1/jobs',
-                                    '/api/v1/jobs/{id}','/api/v1/ranking','/api/v1/quality'],
+                                    '/api/v1/jobs/{id}','/api/v1/ranking','/api/v1/quality','/api/v1/lifecycle'],
                             'POST':['/api/v1/import/search','/api/v1/import/hh','/api/v1/import/fl','/api/v1/leads/{id}/pipeline',
                                     '/api/v1/leads/{id}/consult','/api/v1/leads/{id}/draft','/api/v1/leads/{id}/outreach',
                                     '/api/v1/leads/{id}/interactions','/api/v1/jobs/run','/api/v1/jobs/{id}/retry',
                                     '/api/v1/pipeline/requeue-skipped'],
-                            'PATCH':['/api/v1/leads/{id}','/api/v1/organizations/{id}']},
+                            'PATCH':['/api/v1/leads/{id}','/api/v1/leads/{id}/archive','/api/v1/leads/{id}/restore',
+                                     '/api/v1/leads/{id}/keep-active','/api/v1/organizations/{id}'],
+                            'DELETE':['/api/v1/leads/{id}']},
                   'notice':'Локальный REST API. Не публикуйте сервер без аутентификации.'})
             if path == '/api/v1/jobs':
                 return self.respond({'items':store.jobs()})
@@ -411,7 +418,8 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 # An unknown parameter used to be ignored, so a typo (`?sourse=fl`) returned
                 # the whole feed and looked like a working filter (QA D-8).
                 known = {'limit', 'offset', 'project', 'task_type', 'work_mode', 'route', 'gate',
-                         'status', 'sort', 'q', 'config', 'fav', 'source', 'duplicates', 'counts'}
+                         'status', 'sort', 'q', 'config', 'fav', 'source', 'duplicates', 'counts',
+                         'reason'}
                 unknown = sorted(set(q) - known)
                 if unknown:
                     return self.respond({'error': 'Неизвестный параметр запроса: ' + ', '.join(unknown)}, 400)
@@ -429,7 +437,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     return self.respond({'error':'Неизвестный рабочий режим'},400)
                 route = q.get('route', ['feed'])[0]
                 # A mistyped route used to return the whole feed, which reads as a broken filter.
-                if route not in ('feed', 'KEEP', 'REVIEW', 'REJECT', 'intake', 'audit'):
+                if route not in ('feed', 'KEEP', 'REVIEW', 'REJECT', 'intake', 'audit', 'archive'):
                     return self.respond({'error':'Неизвестный фильтр квалификации'},400)
                 gate = q.get('gate', [''])[0]
                 if gate and gate not in scoring.GATES:
@@ -438,6 +446,13 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 # so `?gate=not_1c` looked applied while the feed stayed unfiltered (QA D-7).
                 if gate and route != 'audit':
                     return self.respond({'error':'Параметр gate применим только с route=audit'},400)
+                reason = q.get('reason', [''])[0]
+                if reason and reason not in lifecycle.ARCHIVE_REASONS:
+                    return self.respond({'error':'Неизвестная причина архива'},400)
+                # The reason belongs to the archive: accepting it elsewhere would look
+                # applied while the list stayed unfiltered.
+                if reason and route != 'archive':
+                    return self.respond({'error':'Параметр reason применим только с route=archive'},400)
                 if task_type not in (*TASK_TYPES, 'all', 'pending'):
                     return self.respond({'error':'Неизвестный тип задачи'},400)
                 status_filter = q.get('status', ['all'])[0]
@@ -453,8 +468,8 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     config=q.get('config', ['all'])[0], sort=sort_filter,
                     only_fav=q.get('fav', ['0'])[0] == '1', source=q.get('source', ['all'])[0],
                     project_only=project == '1', small_only=project == 'small', format_filter=project, task_type=task_type,
-                    route=route, gate=gate,
-                    include_duplicates=route in ('REJECT', 'intake', 'audit') or q.get('duplicates') == ['1'] or not flag('RADAR_MVP_ENABLED'))
+                    route=route, gate=gate, archive_reason=reason,
+                    include_duplicates=route in ('REJECT', 'intake', 'audit', 'archive') or q.get('duplicates') == ['1'] or not flag('RADAR_MVP_ENABLED'))
                 rows = store.list(**filters, work_mode=mode, limit=limit + 1, offset=offset)
                 if task_type == 'pending':
                     project_pending(rows)
@@ -477,7 +492,11 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 # it was excluded is exported next to the decision that put it back.
                 rows = [dict(row, gated=bool(row.get('rank_gate')),
                              gate_override=int(bool(row.get('gate_override'))),
-                             in_feed=not row.get('rank_gate') or bool(row.get('gate_override')))
+                             archived=int(bool(row.get('archived_at'))),
+                             archive_reason=row.get('archive_reason') or '',
+                             keep_active=int(bool(row.get('keep_active'))),
+                             in_feed=(not row.get('rank_gate') or bool(row.get('gate_override')))
+                                     and not row.get('archived_at'))
                         for row in store.list(sort='newest', limit=None) if row]
                 self.headers_base(200, 'application/json; charset=utf-8', filename='radar-project-leads.json')
                 return self.wfile.write(json.dumps(rows, ensure_ascii=False, indent=2).encode('utf-8'))
@@ -490,6 +509,8 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                 cols = ['id', 'source', 'demo', 'title', 'employer', 'url', 'published_at', 'score', 'task_type',
                         'effective_task_type', 'task_kind_source', 'rank_score', 'rank_gate', 'gated',
                         'gate_override', 'in_feed', 'gate_override_at',
+                        'archived', 'archive_reason', 'keep_active', 'source_status', 'last_checked_at',
+                        'closed_at', 'archived_at',
                         'rank_explanation', 'config_names', 'config_kind', 'project_type', 'complexity',
                         'status', 'favorite', 'salary_from', 'salary_to', 'currency', 'risks']
                 w = csv.DictWriter(f, fieldnames=cols, extrasaction='ignore', delimiter=';')
@@ -499,7 +520,10 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                         continue
                     item = dict(item, gated=int(bool(item.get('rank_gate'))),
                                 gate_override=int(bool(item.get('gate_override'))),
-                                in_feed=int(not item.get('rank_gate') or bool(item.get('gate_override'))))
+                                archived=int(bool(item.get('archived_at'))),
+                                keep_active=int(bool(item.get('keep_active'))),
+                                in_feed=int((not item.get('rank_gate') or bool(item.get('gate_override')))
+                                            and not item.get('archived_at')))
                     w.writerow({k: ', '.join(item[k]) if isinstance(item.get(k), list) else item.get(k, '') for k in cols})
                 self.headers_base(200, 'text/csv; charset=utf-8', filename='radar-project-leads.csv')
                 return self.wfile.write(('\ufeff' + f.getvalue()).encode('utf-8'))
@@ -537,6 +561,34 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     if lead is None:
                         return self.respond({'error':'Лид не найден'},404)
                     return self.respond({'lead':lead})
+                if m := re.fullmatch(r'/api/v1/leads/(\d+)/archive',path):
+                    # «Архивировать» with a reason. The lead leaves the feed and keeps its
+                    # whole history; the reason is shown in the archive view.
+                    lead_id = int(m.group(1))
+                    reason = data.get('reason') or 'manual'
+                    if not isinstance(reason, str) or reason not in lifecycle.ARCHIVE_REASONS:
+                        raise ValueError('Укажите причину: ' + ', '.join(sorted(lifecycle.ARCHIVE_REASONS)))
+                    result = store.archive_lead(lead_id, reason)
+                    if result is None:
+                        return self.respond({'error':'Лид не найден'},404)
+                    return self.respond({'lead': store.get(lead_id), 'archive': result})
+                if m := re.fullmatch(r'/api/v1/leads/(\d+)/restore',path):
+                    # «Вернуть в ленту» из архива: one action, fully reversible.
+                    lead_id = int(m.group(1))
+                    result = store.restore_lead(lead_id)
+                    if result is None:
+                        return self.respond({'error':'Лид не найден'},404)
+                    return self.respond({'lead': store.get(lead_id), 'restore': result})
+                if m := re.fullmatch(r'/api/v1/leads/(\d+)/keep-active',path):
+                    # «Закрепить в ленте»: the only flag that protects a lead from the age
+                    # policy. Deliberately separate from `gate` (owner's clarification У1).
+                    lead_id = int(m.group(1))
+                    if set(data) != {'value'} or not isinstance(data['value'], bool):
+                        raise ValueError('Укажите value: true — закрепить, false — снять закрепление')
+                    result = store.set_keep_active(lead_id, data['value'])
+                    if result is None:
+                        return self.respond({'error':'Лид не найден'},404)
+                    return self.respond({'lead': store.get(lead_id), 'keep_active': result})
                 if m := re.fullmatch(r'/api/v1/leads/(\d+)',path):
                     lead_id=int(m.group(1))
                     if not data or set(data)-{'status','favorite'}:
@@ -567,6 +619,29 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     import traceback
                     traceback.print_exc()
                 return self.respond({'error':'Внутренняя ошибка сервера'},500)
+
+        def do_DELETE(self):
+            path = urlparse(self.path).path
+            try:
+                if m := re.fullmatch(r'/api/v1/leads/(\d+)', path):
+                    lead_id = int(m.group(1))
+                    # Physical deletion is the last resort: an archived row without any
+                    # history. Everything else answers 409 and names what blocks it.
+                    result, blockers = store.delete_lead(lead_id)
+                    if result is None:
+                        if blockers:
+                            return self.respond({'error': 'Удалить нельзя: у записи есть история',
+                                                 'blockers': blockers}, 409)
+                        return self.respond({'error': 'Лид не найден'}, 404)
+                    return self.respond(result)
+                return self.respond({'error': 'Путь не найден'}, 404)
+            except (ValueError, TypeError) as exc:
+                return self.respond({'error': str(exc)}, 400)
+            except Exception:
+                if os.getenv('RADAR_VERBOSE') == '1':
+                    import traceback
+                    traceback.print_exc()
+                return self.respond({'error': 'Внутренняя ошибка сервера'}, 500)
 
         def do_POST(self):
             path = urlparse(self.path).path
@@ -883,6 +958,12 @@ def main():
     parser.add_argument('--audit', action='store_true',
                         help='С --top: напечатать причины отбора вместо ленты')
     parser.add_argument('--process-jobs-once', action='store_true', help='Выполнить до 30 заданий из очереди и выйти')
+    parser.add_argument('--lifecycle-once', action='store_true',
+                        help='Проверить ссылки, убрать устаревшие и закрытые лиды в архив и выйти')
+    parser.add_argument('--purge', action='store_true',
+                        help='С --lifecycle-once: физически очистить старые архивные записи (нужен бэкап)')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='С --lifecycle-once: только показать, что было бы сделано, ничего не меняя')
     args = parser.parse_args()
     load_env(ROOT / '.env')
     if args.top is not None:
@@ -920,7 +1001,8 @@ def main():
     db_path = database_path(ROOT)
     fresh_install = not db_path.exists()
     will_serve = not args.headless and not (args.backup or args.scan_once or args.scan_fl_once
-                                            or args.scan_sources_once or args.process_jobs_once)
+                                            or args.scan_sources_once or args.process_jobs_once
+                                            or args.lifecycle_once)
     if will_serve:
         busy = port_busy_error(args.port)
         if busy:
@@ -932,14 +1014,30 @@ def main():
     store = Store(db_path)
     # Printed on every start: the operator must see which database is actually in use.
     print(f'База данных: {db_path}')
-    if args.backup:
+    if args.backup and not args.lifecycle_once:
         try:
             print(background.backup(store, args.backup))
         except ValueError as error:
             # An existing path is an operator mistake, not a crash: print the reason and exit.
             parser.exit(1, f'{error}\n')
         return
-    if args.demo or (fresh_install and not flag('RADAR_MVP_ENABLED') and not (args.headless or args.scan_once or args.scan_fl_once or args.scan_sources_once or args.process_jobs_once)):
+    if args.lifecycle_once:
+        # One pass of the lifecycle: link checks → archive by closure/age → (rarely) purge.
+        # `--dry-run` writes nothing; a real purge always makes its own backup first.
+        backup_path = args.backup or None
+        if args.purge and not args.dry_run and not backup_path:
+            stamp = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+            backup_path = ROOT / 'data' / 'backups' / f'radar-before-purge-{stamp}.sqlite3'
+        report = lifecycle.run(store, check=not args.dry_run, purge_records=args.purge,
+                               backup=backup_path, dry_run=args.dry_run)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        queue = report.get('queue') or store.lifecycle_queue()
+        print(f"Очередь проверки: ждут {queue['waiting']}, ни разу не проверено "
+              f"{queue['never_checked']}, просрочено {queue['overdue']}, "
+              f"голодают {queue['starved']} · медиана ожидания "
+              f"{queue['median_wait_hours']} ч, максимум {queue['max_wait_hours']} ч")
+        return
+    if args.demo or (fresh_install and not flag('RADAR_MVP_ENABLED') and not (args.headless or args.scan_once or args.scan_fl_once or args.scan_sources_once or args.process_jobs_once or args.lifecycle_once)):
         added = seed(store)
         print(f'Демонстрационные объявления загружены: {added} (они отмечены как ДЕМО).')
     if args.scan_once or args.scan_fl_once or args.scan_sources_once:

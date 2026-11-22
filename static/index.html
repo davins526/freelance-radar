@@ -8,8 +8,8 @@
   <meta name="description" content="Radar Project — поиск проектов, заказов и вакансий в одном рабочем пространстве.">
   <title>Radar Project</title>
   <link rel="icon" type="image/svg+xml" href="/static/radar-mark.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=0.5.2">
-  <script src="/static/app.js?v=0.5.2" defer></script>
+  <link rel="stylesheet" href="/static/styles.css?v=0.5.2-2">
+  <script src="/static/app.js?v=0.5.2-2" defer></script>
 </head>
 <body>
 <div class="app-shell">
@@ -23,6 +23,7 @@
       <button data-tab="all" class="nav-button active" aria-pressed="true"><span class="nav-icon" aria-hidden="true">◫</span> Все лиды <span id="nav-total" class="nav-count">—</span></button>
       <button data-tab="promising" class="nav-button" aria-pressed="false"><span class="nav-icon" aria-hidden="true">◇</span> Перспективные <span id="nav-promising" class="nav-count">—</span></button>
       <button data-tab="audit" class="nav-button" aria-pressed="false" title="Объявления, которые не прошли жёсткие ворота отбора: резюме, услуги, штат, не-1С. Лид можно вернуть в ленту вручную из карточки — причина исключения сохранится"><span class="nav-icon" aria-hidden="true">⚖</span> Аудит отбора <span id="nav-audit" class="nav-count">—</span></button>
+      <button data-tab="archive" class="nav-button" aria-pressed="false" title="Снятые, устаревшие и отклонённые объявления. Из архива лид возвращается в ленту одной кнопкой, история сохраняется"><span class="nav-icon" aria-hidden="true">⌸</span> Архив <span id="nav-archive" class="nav-count">—</span></button>
       <button data-tab="chat" class="nav-button" aria-pressed="false"><span class="nav-icon" aria-hidden="true">▤</span> Чат</button>
     </nav>
     <div class="work-mode" role="group" aria-label="Рабочий режим" id="work-mode">
@@ -66,6 +67,7 @@
         <select id="project-filter" aria-label="Формат"><option value="0">Любой формат</option><option value="orders">Фриланс-заказы</option><option value="1">Проектный формат</option><option value="small">Небольшие задачи</option><option value="project_jobs">Проектные вакансии</option><option value="other_jobs">Другие вакансии</option></select>
         <select id="route-filter" class="hidden" aria-label="Квалификация"><option value="feed">Основная лента</option><option value="KEEP">KEEP</option><option value="REVIEW">REVIEW</option><option value="REJECT">REJECT · аудит</option><option value="intake">Без сигнала · аудит отбора</option><option value="audit">Аудит отбора (ворота)</option></select>
         <select id="gate-filter" class="hidden" aria-label="Причина отбора"><option value="">Все причины</option></select>
+        <select id="reason-filter" class="hidden" aria-label="Причина архива"><option value="">Все причины архива</option><option value="closed">Снято заказчиком</option><option value="expired">Истёк срок</option><option value="stale">Устарел</option><option value="rejected">Отклонено</option><option value="duplicate">Дубль</option><option value="manual">Вручную</option><option value="other">Другое</option></select>
         <select id="sort" aria-label="Сортировка"><option value="score">По релевантности</option><option value="newest">По дате</option><option value="oldest">Сначала старые</option></select>
       </div>
       <div class="column-head"><span>ПРОЕКТ / КОМПАНИЯ</span><span>СПЕЦИАЛИЗАЦИЯ</span><span>ОЦЕНКА</span><span>СТАТУС</span><span></span></div>

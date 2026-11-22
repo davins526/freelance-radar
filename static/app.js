@@ -1,6 +1,6 @@
 (() => {
   'use strict';
-  const state = {tab:'all', search:'', taskType:'all', config:'all', source:'all', project:'0', sort:'score', route:'feed', gate:'', mode:'all', items:[], current:null};
+  const state = {tab:'all', search:'', taskType:'all', config:'all', source:'all', project:'0', sort:'score', route:'feed', gate:'', reason:'', mode:'all', items:[], current:null};
   const modeKey = 'radar.workMode';
   try {const saved = localStorage.getItem(modeKey); if (['dev','cons'].includes(saved)) state.mode = saved;} catch {}
   let runtime = {};
@@ -58,6 +58,10 @@
   const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const fmtDate = value => (value && /^\d{4}-\d{2}-\d{2}/.test(value)) ? value.slice(8,10)+'.'+value.slice(5,7)+'.'+value.slice(0,4) : 'без даты';
   const statuses = {new:'Новый',ready:'Готов к работе',contacted:'Был контакт',client:'Стал клиентом',failed_interview:'Не прошёл собеседование',no_response:'Игнорирует',rejected:'Не подходит',considering:'В работе (раньше)',applied:'Отклик отправлен (раньше)'};
+  // Lifecycle labels: the reason a lead left the feed and the state of the publication on
+  // the board. Kept next to `statuses` because they are shown together and never merged.
+  const archiveReasons = {closed:'Снято заказчиком',expired:'Истёк срок',stale:'Устарел',rejected:'Отклонено',duplicate:'Дубль',manual:'Вручную',other:'Другое'};
+  const sourceStatuses = {active:'Объявление на месте',closed:'Заказ закрыт',expired:'Срок истёк',unknown:'Актуальность не проверялась',unavailable:'Площадка недоступна — не закрытие'};
   const taskTypes = {development:'Разработка',consultation:'Консультация',other:'Другая задача',unclear:'Нужно уточнить'};
   let classifiedCount;
   let pipelineRevision;
@@ -85,6 +89,16 @@
   async function patchJson(url, body) {
     const r=await fetch(url,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const data=await r.json();if(!r.ok)throw new Error(data.error||`Ошибка HTTP ${r.status}`);return data;
+  }
+  async function deleteJson(url) {
+    const r=await fetch(url,{method:'DELETE',cache:'no-store'});
+    const data=await r.json();
+    if(!r.ok){
+      // 409 names what blocks the deletion: show it instead of a generic failure.
+      const detail = Array.isArray(data.blockers) ? ` (${data.blockers.join('; ')})` : '';
+      throw new Error((data.error||`Ошибка HTTP ${r.status}`)+detail);
+    }
+    return data;
   }
   function toast(message, error=false) {
     const node=$('toast'); node.textContent=message; node.classList.toggle('error', error); node.classList.remove('hidden');
@@ -148,9 +162,20 @@
     // «Успеть сейчас»: дедлайн ближе суток и мало предложений — такие заказы уходят первыми.
     const urgentChip = item.urgent
       ? `<span class="chip urgent-chip" title="${escapeHtml(item.urgent.reason)}">Успеть сейчас</span>` : '';
+    // Lifecycle chips: why the lead is in the archive, whether the board refused the card
+    // (which is *not* a closure), and whether the operator pinned it to the feed.
+    const archive = item.archive || {};
+    const archiveChip = archive.archived
+      ? `<span class="chip archive-chip" title="В архиве с ${escapeHtml(archive.archived_at || '')}">${escapeHtml(archiveReasons[archive.reason] || 'Архив')}</span>` : '';
+    const closedChip = archive.source_status === 'closed'
+      ? '<span class="chip closed-chip" title="Площадка сообщила, что заказ закрыт">закрыт на площадке</span>' : '';
+    const unavailableChip = archive.source_status === 'unavailable'
+      ? '<span class="chip unavailable-chip" title="Площадка не отдала страницу: это не признак закрытия">источник недоступен</span>' : '';
+    const keepChip = archive.keep_active
+      ? '<span class="chip keep-chip" title="Закреплён в ленте: политика 7 дней его не архивирует">закреплён</span>' : '';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
-      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? taskChip : ''}${urgentChip}${gateChip}${overrideChip}</span></span>
+      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? taskChip : ''}${urgentChip}${gateChip}${overrideChip}${archiveChip}${closedChip}${unavailableChip}${keepChip}</span></span>
       <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}" title="${escapeHtml(scoreTitle)}">${Number.isFinite(score) ? `${score}<span class="score-max">/100</span>` : '—'}</span></span>
       <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
@@ -158,7 +183,7 @@
     if (state.tab === 'chat') return;
     const request = ++refreshId;
     const q = new URLSearchParams({q:state.search, status:state.tab, config:state.config, source:state.source,
-      project:state.project, task_type:state.taskType, sort:state.sort, route:state.route, gate:state.gate, work_mode:state.mode, counts:'1', limit:pageSize, offset:append?state.items.length:0});
+      project:state.project, task_type:state.taskType, sort:state.sort, route:state.route, gate:state.gate, reason:state.reason, work_mode:state.mode, counts:'1', limit:pageSize, offset:append?state.items.length:0});
     const more = $('load-more');
     more.disabled = true;
     try {
@@ -171,8 +196,11 @@
       $('stat-total').textContent=counts.total;
       $('stat-promising').textContent=counts.promising;
       $('stat-projects').textContent=counts.projects;
-      $('nav-total').textContent=counts.total;
+      // The tab counter is the size of the base, not of the current filter: otherwise the
+      // archive tab would claim «Все лиды 96» while the base holds 337.
+      $('nav-total').textContent=stats.total;
       $('nav-promising').textContent=counts.promising;
+      $('nav-archive').textContent=stats.archived ?? '—';
       modeCounts = counts.modes
         ? {dev: counts.modes.dev ?? 0, cons: counts.modes.cons ?? 0,
            preliminary: counts.modes_preliminary || {}}
@@ -195,14 +223,24 @@
         const query = (state.search || '').trim();
         const hint = query
           ? `По запросу «${query}» ничего не найдено. Измените запрос или сбросьте фильтры.`
+          : state.route === 'archive'
+            ? (state.reason
+              ? `В архиве нет записей с причиной «${archiveReasons[state.reason] || state.reason}». Сбросьте фильтр причины.`
+              : 'Архив пуст. Сюда уходят закрытые и устаревшие объявления, а также всё, что вы архивировали вручную.')
           : state.mode === 'all'
             ? 'Измените фильтры, загрузите заказы или добавьте объявление вручную.'
             : `В режиме ${state.mode.toUpperCase()} пока нет подходящих задач. Тип работы берётся из досье DeepSeek, классификации Jev или, если ИИ ещё не запускался, из текста объявления (помечено ≈).`;
         $('lead-list').innerHTML=`<div class="empty-state"><h3>Ничего не найдено</h3><p>${escapeHtml(hint)}</p><div id="empty-warnings"></div>${
           query ? '<button class="btn btn-secondary" id="empty-reset-search">Сбросить поиск</button>'
+          : state.route === 'archive' ? '<button class="btn btn-secondary" id="empty-reset-reason">Показать весь архив</button>'
           : state.mode === 'all' ? '<button class="btn btn-secondary" id="empty-import">+ Добавить объявление</button>'
             : '<button class="btn btn-secondary" id="empty-reset-mode">Показать все задачи</button>'}</div>`;
         renderEmptyWarnings();
+        $('empty-reset-reason')?.addEventListener('click', () => {
+          state.reason = '';
+          $('reason-filter').value = '';
+          refresh();
+        });
         if (query) $('empty-reset-search')?.addEventListener('click', () => {
           state.search = '';
           const input = $('query');
@@ -298,6 +336,24 @@
             ? '<button type="button" id="gate-restore" class="btn btn-secondary">Вернуть в ленту</button>'
             : '')
         : '';
+      // Lifecycle: the archive decision and the «закрепить» flag are two independent
+      // actions (owner's clarification У1). «Вернуть в ленту» from the audit does not pin
+      // the lead: the 7-day policy keeps applying unless it is pinned, in a CRM status or
+      // a favourite.
+      const archive = item.archive || {};
+      const lifecycleInfo = `<p class="crm-muted">Актуальность объявления: ${escapeHtml(sourceStatuses[archive.source_status] || archive.source_status || 'не проверялась')}`
+        + `${archive.last_checked_at ? ` · проверено ${escapeHtml(archive.last_checked_at)}` : ' · ссылка ещё не проверялась'}`
+        + `${archive.closed_at ? ` · закрыто ${escapeHtml(archive.closed_at)}` : ''}`
+        + `${archive.archived ? ` · в архиве с ${escapeHtml(archive.archived_at)} · причина: ${escapeHtml(archiveReasons[archive.reason] || archive.reason)}` : ''}`
+        + `${archive.keep_active ? ' · закреплён в ленте' : ''}</p>`;
+      const lifecycleActions = runtime.mvp && !runtime.read_only && !item.demo
+        ? (archive.archived
+          ? '<button type="button" id="archive-restore" class="btn btn-secondary">Вернуть в ленту</button>'
+            + '<button type="button" id="lead-delete" class="btn btn-secondary danger-link">Удалить окончательно</button>'
+          : `<label class="lead-status">Архивировать <select id="archive-reason" aria-label="Причина архива">${Object.entries(archiveReasons).map(([key,label])=>`<option value="${key}" ${key==='manual'?'selected':''}>${label}</option>`).join('')}</select></label>`
+            + '<button type="button" id="archive-lead" class="btn btn-secondary">В архив</button>')
+          + `<button type="button" id="keep-toggle" class="btn btn-secondary">${archive.keep_active ? 'Снять закрепление' : 'Закрепить в ленте'}</button>`
+        : '';
       const rankingBlock = ranking.score != null ? `<details class="lead-disclosure"${ranking.gate ? ' open' : ''}>
         <summary>${rankingSummary}</summary>
         ${ranking.override ? `<p class="crm-muted">Решение принято вручную${ranking.override_at ? ' ' + escapeHtml(ranking.override_at) : ''}: причина исключения сохранена в истории и в аудите.</p>` : ''}
@@ -331,9 +387,11 @@
             <dd>${escapeHtml(salaryAmount(item) || (item.employment === 'Фриланс-заказ' ? 'Не указан' : 'Не указана'))}</dd></div>
             <div><dt>${ranking.score != null ? 'Оценка для команды' : (item.route ? 'Привлекательность' : 'Оценка Radar')}</dt><dd class="lead-rating">${scoreMarkup(ranking.score ?? (item.route ? commercial.attractiveness : item.score))}</dd></div></dl>
           ${rankingBlock}
+          ${lifecycleInfo}
           <div class="lead-controls">
             ${link ? `<a class="btn btn-primary" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">Открыть объявление ↗</a>` : ''}
             ${gateAction}
+            ${lifecycleActions}
             <label class="lead-status">Статус <select id="status-select" aria-label="Статус лида">${Object.entries(statuses).map(([k,v])=>`<option value="${k}" ${item.status===k?'selected':''}>${v}</option>`).join('')}</select></label>
           </div>
           <h3>${item.description_excerpt ? 'Краткое описание' : 'Задача'}</h3>
@@ -501,8 +559,8 @@
             if (!status) {status=document.createElement('small');step.append(status)}
             status.textContent=label;
           }
-          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен',outreach_marked:'Отклик отмечен вручную',rank_outcome:'Исход для ранжирования',rank_top10_shown:'Показан в топ-10 ленты',gate_override_restored:'Возвращён в ленту вручную',gate_override_removed:'Убран из ленты вручную — снова в аудите'};
-          historyList.innerHTML=results.items.length?results.items.map(e=>`<div class="history-item"><div class="history-title">${escapeHtml(names[e.type]||e.type)}</div><div class="history-meta">${escapeHtml(e.created_at)} · ${escapeHtml(e.actor)}</div><div class="history-details">${escapeHtml(e.details?.note||e.details?.error|| (e.details?.stage ? 'Этап: '+e.details.stage : '') || (e.details?.gate_label ? 'Причина отбора: '+e.details.gate_label : ''))}</div></div>`).join(''):'<p class="crm-muted">История пока пустая.</p>';
+          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен',outreach_marked:'Отклик отмечен вручную',rank_outcome:'Исход для ранжирования',rank_top10_shown:'Показан в топ-10 ленты',gate_override_restored:'Возвращён в ленту вручную',gate_override_removed:'Убран из ленты вручную — снова в аудите',link_checked:'Проверка ссылки',closed:'Площадка сообщила о закрытии',unavailable:'Источник недоступен (не закрытие)',archived:'Убран в архив',restored:'Возвращён из архива',keep_active_set:'Закреплён в ленте',keep_active_cleared:'Закрепление снято',seen_after_archive:'Замечен в сборе, остался в архиве',fingerprint_matched:'Совпадение с удалённой записью'};
+          historyList.innerHTML=results.items.length?results.items.map(e=>`<div class="history-item"><div class="history-title">${escapeHtml(names[e.type]||e.type)}</div><div class="history-meta">${escapeHtml(e.created_at)} · ${escapeHtml(e.actor)}</div><div class="history-details">${escapeHtml(e.details?.note||e.details?.error|| (e.details?.stage ? 'Этап: '+e.details.stage : '') || (e.details?.gate_label ? 'Причина отбора: '+e.details.gate_label : '') || (e.details?.reason_label ? 'Причина: '+e.details.reason_label : '') || (e.details?.reason ? 'Причина: '+e.details.reason : '') || (e.details?.result ? 'Результат: '+e.details.result : ''))}</div></div>`).join(''):'<p class="crm-muted">История пока пустая.</p>';
         }catch(e){historyList.textContent='Не удалось загрузить историю';}
       }
       loadHistory();
@@ -532,6 +590,54 @@
       $('gate-remove')?.addEventListener('click', event=>{
         if (!confirm('Убрать лид из ленты и вернуть его в аудит отбора?')) return;
         setGateOverride(false, event.currentTarget);
+      });
+      // Archive: leaves the feed, keeps every event and interaction, restored by one click.
+      $('archive-lead')?.addEventListener('click', async event=>{
+        const button = event.currentTarget;
+        const reason = $('archive-reason')?.value || 'manual';
+        button.disabled = true;
+        try {
+          await patchJson(`/api/v1/leads/${item.id}/archive`, {reason});
+          toast(`Лид в архиве · ${archiveReasons[reason] || reason}`);
+          if (card.isConnected) await openLead(id);
+          await refresh();
+        } catch(e){toast(e.message,true)} finally {button.disabled=false}
+      });
+      $('archive-restore')?.addEventListener('click', async event=>{
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await patchJson(`/api/v1/leads/${item.id}/restore`, {});
+          toast('Лид возвращён в ленту');
+          if (card.isConnected) await openLead(id);
+          await refresh();
+        } catch(e){toast(e.message,true)} finally {button.disabled=false}
+      });
+      $('keep-toggle')?.addEventListener('click', async event=>{
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          const value = !archive.keep_active;
+          await patchJson(`/api/v1/leads/${item.id}/keep-active`, {value});
+          toast(value ? 'Лид закреплён в ленте: политика 7 дней его не архивирует'
+                      : 'Закрепление снято: снова действует политика 7 дней');
+          if (card.isConnected) await openLead(id);
+          await refresh();
+        } catch(e){toast(e.message,true)} finally {button.disabled=false}
+      });
+      // Physical deletion: two confirmations, only for an archived row without history.
+      $('lead-delete')?.addEventListener('click', async event=>{
+        if (!confirm('Удалить лид окончательно? Действие необратимо.')) return;
+        if (!confirm('Подтвердите ещё раз: запись, её события и версии публикации будут удалены. ' +
+                     'Останется только компактный отпечаток для дедупликации.')) return;
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await deleteJson(`/api/v1/leads/${item.id}`);
+          hideDialog();
+          await refresh();
+          toast('Лид удалён окончательно');
+        } catch(e){toast(e.message,true); button.disabled=false}
       });
       $('generate-draft')?.addEventListener('click',async event=>{
         const button=event.currentTarget; button.disabled=true;
@@ -844,6 +950,7 @@
     refresh();
   });
   $('gate-filter').addEventListener('change',e=>{state.gate=e.target.value;refresh()});
+  $('reason-filter').addEventListener('change',e=>{state.reason=e.target.value;refresh()});
   function loadRanking() {
     return getJson('/api/v1/ranking').then(info=>{
       const gates = Object.entries(info.gates || {}).sort((a,b)=>b[1].count-a[1].count);
@@ -867,14 +974,20 @@
       b.classList.toggle('active', active);
       b.setAttribute('aria-pressed', String(active));
     });
-    // «Аудит отбора» is a view of the same list: it switches the route to the leads that
-    // the hard gates kept out of the feed, and shows the reason filter.
+    // «Аудит отбора» and «Архив» are views of the same list: the first switches the route
+    // to the leads the hard gates kept out, the second to the archived ones with a reason.
     const audit = tab === 'audit';
-    state.tab = audit ? 'all' : tab;
-    state.route = audit ? 'audit' : (state.route === 'audit' ? 'feed' : state.route);
+    const archive = tab === 'archive';
+    state.tab = (audit || archive) ? 'all' : tab;
+    state.route = archive ? 'archive'
+      : audit ? 'audit'
+      : (state.route === 'audit' || state.route === 'archive') ? 'feed' : state.route;
     state.gate = audit ? state.gate : '';
+    state.reason = archive ? state.reason : '';
     $('route-filter').value = state.route;
     $('gate-filter').classList.toggle('hidden', !audit || !runtime.mvp || runtime.read_only);
+    $('reason-filter').classList.toggle('hidden', !archive);
+    $('reason-filter').value = state.reason;
     const chatOpen = tab === 'chat';
     $('work-mode').classList.toggle('hidden', chatOpen);
     $('leads-view').classList.toggle('hidden', chatOpen);

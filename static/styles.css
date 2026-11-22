@@ -405,6 +405,14 @@ h1, h2, h3, p { margin: 0; }
 .override-chip { border-color: #3f6b52; background: #16241c; color: #a9d8bb; align-self: start; }
 /* «Успеть сейчас»: единственная метка, которая требует действия сегодня. */
 .urgent-chip { border-color: #a3492f; background: #2b1712; color: #ffb59b; font-weight: 600; }
+/* Lifecycle: причина архива, состояние объявления на площадке и закрепление в ленте. */
+.archive-chip { border-color: #4a4a4a; background: #202020; color: var(--muted); align-self: start; }
+.closed-chip { border-color: #6b3a3a; background: #241717; color: #e0a3a3; align-self: start; }
+/* `unavailable` — это отказ площадки, а не закрытие: метка нейтральная, не красная. */
+.unavailable-chip { border-style: dotted; border-color: #565656; color: var(--muted); align-self: start; }
+.keep-chip { border-color: #3f5f6b; background: #16212a; color: #a9c9d8; align-self: start; }
+.danger-link { border-color: #6b3a3a; color: #e0a3a3; }
+.danger-link:hover { border-color: #a3492f; color: #ffb59b; }
 .urgent-note { margin: 0 0 12px; padding: 10px 12px; border: 1px solid #a3492f; border-radius: 8px; background: #2b1712; color: #ffcbb9; }
 
 .ranking-factors { list-style: none; margin: 6px 0; padding: 0; display: grid; gap: 4px; }

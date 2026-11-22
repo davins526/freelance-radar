@@ -250,6 +250,17 @@ class Scheduler:
             processed = self.process(self.store, config.jev_cap, config.deep_cap, config.max_seconds)
             if isinstance(processed, dict):
                 summary.update(processed)
+            if flag('RADAR_LIFECYCLE_ENABLED', True):
+                # The daily part of the cycle: verify links, archive what is closed or older
+                # than the policy, and (only when explicitly enabled) purge. It runs after the
+                # queue so the paid stages keep their time budget. Idempotent: a second run
+                # the same day checks nothing again and archives nothing new.
+                from . import lifecycle
+                try:
+                    summary['lifecycle'] = lifecycle.run(
+                        self.store, purge_records=flag('RADAR_PURGE_ENABLED'))
+                except Exception as error:  # noqa: BLE001 - collection must still be reported
+                    summary['lifecycle'] = {'stop': f'lifecycle_failed:{type(error).__name__}'}
         except Exception as error:  # noqa: BLE001 - a run must never leave the lock behind
             summary['errors'].append(type(error).__name__)
             summary['stop'] = 'exception'

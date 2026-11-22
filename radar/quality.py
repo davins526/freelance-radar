@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+import sqlite3
 
 from . import fixtures, ranking_eval, scoring
 
@@ -199,21 +200,36 @@ def source_table(samples=SAMPLES):
 
 
 def live(store):
-    """Live database: how many leads per source, how many in the feed, how many gated."""
+    """Live database: how many leads per source, how many in the feed, how many gated.
+
+    An old database (before the lifecycle migration) has no ``archived_at`` column yet: the
+    report then describes the same base without the archive split instead of failing.
+    """
     with store.connect() as con:
+        columns = {row[1] for row in con.execute('PRAGMA table_info(leads)')}
+        active = "COALESCE(archived_at,'')=''" if 'archived_at' in columns else '1'
         total = con.execute('SELECT COUNT(*) FROM leads').fetchone()[0]
-        rows = con.execute('''SELECT source, COUNT(*) n,
-                    SUM(COALESCE(rank_gate,'')='') in_feed,
-                    SUM(COALESCE(rank_gate,'')<>'') gated
+        rows = con.execute(f'''SELECT source, COUNT(*) n,
+                    SUM(COALESCE(rank_gate,'')='' AND {active}) in_feed,
+                    SUM(COALESCE(rank_gate,'')<>'') gated,
+                    SUM(NOT ({active})) archived
                 FROM leads GROUP BY source ORDER BY n DESC''').fetchall()
         gates = con.execute("""SELECT rank_gate, COUNT(*) FROM leads
                 WHERE COALESCE(rank_gate,'')<>'' GROUP BY 1 ORDER BY 2 DESC""").fetchall()
-        incomplete = con.execute("""SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')='' AND demo=0
+        incomplete = con.execute(f"""SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')='' AND demo=0
+                AND {active}
                 AND (COALESCE(url,'')='' OR COALESCE(published_at,'')='' OR COALESCE(description,'')='')""").fetchone()[0]
-        dated = con.execute("""SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')='' AND demo=0
+        dated = con.execute(f"""SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')='' AND demo=0
+                AND {active}
                 AND COALESCE(published_at,'')<>''""").fetchone()[0]
-        feed = con.execute("SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')=''").fetchone()[0]
-    return {'leads': total, 'feed': feed, 'gated': total - feed,
+        feed = con.execute(f"SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')='' "
+                           f"AND {active}").fetchone()[0]
+        archived = con.execute(f"SELECT COUNT(*) FROM leads WHERE NOT ({active})").fetchone()[0]
+        reasons = ({row[0] or 'other': row[1] for row in con.execute(
+            "SELECT archive_reason,COUNT(*) FROM leads WHERE COALESCE(archived_at,'')<>'' GROUP BY 1")}
+            if 'archive_reason' in columns else {})
+    return {'leads': total, 'feed': feed, 'gated': total - feed - archived,
+            'archived': archived, 'archive_reasons': reasons,
             'feed_missing_required_field': incomplete, 'feed_with_date': dated,
             'sources': [dict(row) for row in rows],
             'gates': {row[0]: row[1] for row in gates}}
@@ -228,6 +244,15 @@ def report(store=None):
                'criteria': criteria, 'ranking': {'version': scoring.version_label()}}
     if store is not None:
         payload['live'] = live(store)
+        # The link-check queue: how many leads wait for a check and how long they have
+        # waited. Without it a silent queue (every card «unavailable») looks like a healthy
+        # base with nothing to do.
+        from . import lifecycle
+        try:
+            payload['link_queue'] = lifecycle.queue_stats(store)
+        except sqlite3.OperationalError:
+            # Old database without the lifecycle columns: the report still prints.
+            payload['link_queue'] = None
         # TTFR и конверсия откликов: без них калибровка ранжирования по исходам
         # опиралась бы только на статусы, а не на измеренную скорость реакции.
         payload['outreach'] = store.outreach_metrics()
@@ -359,7 +384,23 @@ def text_report(store=None):
         live_ = payload['live']
         lines.append('')
         lines.append(f"БД: лидов {live_['leads']}, в ленте {live_['feed']}, в аудите {live_['gated']}, "
+                     f"в архиве {live_.get('archived', 0)}, "
                      f"в ленте без обязательных полей {live_['feed_missing_required_field']}")
+        if live_.get('archive_reasons'):
+            lines.append('  архив: ' + ', '.join(f'{reason}={count}' for reason, count
+                                                 in sorted(live_['archive_reasons'].items())))
+    queue = payload.get('link_queue')
+    if queue:
+        # The queue of link checks: a silent starvation (one source never checked) is a
+        # quality defect of the data, so it belongs next to precision and recall.
+        lines.append(f"проверка ссылок: ждут {queue['waiting']}, ни разу не проверено "
+                     f"{queue['never_checked']}, просрочено {queue['overdue']}, "
+                     f"голодают {queue['starved']} (>{queue['starve_days']} дн) · "
+                     f"ожидание медиана {queue['median_wait_hours']} ч, максимум {queue['max_wait_hours']} ч")
+        for row in queue['sources']:
+            lines.append(f"  {row['source']:<16} ждут {row['waiting']:>4} · просрочено {row['overdue']:>4} · "
+                         f"последняя проверка {row['last_checked_at'] or '—'} · "
+                         f"последняя успешная {row['last_success_at'] or '—'}")
     if 'outreach' in payload:
         outreach = payload['outreach']
         ttfr = outreach['ttfr_top10']

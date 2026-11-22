@@ -263,23 +263,35 @@ class RunBudgetTests(unittest.TestCase):
             self.assertEqual((result['added'], result['skipped']), (1, 2))
             self.assertEqual(store.count(), 1, 'сверх бюджета прогон не пишет в базу')
 
-    def test_quota_counts_every_candidate_including_repeats(self):
-        """Квота источника считает всех кандидатов, включая повторы (текущее поведение).
+    def test_quota_is_held_only_by_new_leads_and_releases_deferred(self):
+        """Слот квоты источника занимает только новый лид.
 
-        Известное ограничение: старые страницы большой площадки могут остаться без очереди,
-        потому что слоты занимают уже известные заказы. Здесь оно зафиксировано, а не изменено:
-        правка меняла бы поведение всех существующих источников.
+        Раньше квота считала всех кандидатов окна, включая повторы: на большой площадке
+        первые N слотов занимали уже известные заказы, а новые со старых страниц получали
+        `scan_quota` и в очередь не попадали никогда. Повторный прогон повторял то же
+        распределение. Теперь повтор возвращает слот, поэтому отложенные ранее новые лиды
+        получают очередь, а уже стоящие в очереди не дублируются.
         """
         with tempfile.TemporaryDirectory() as tmp:
             store = Store(Path(tmp) / 'quota.sqlite3')
             leads = infostart.parse_orders(payload(), MATCH)
-            main.save_scan(store, leads[:1])
             options = sources.search_inputs({'limit': 30})
             hints = [dict(lead, intake=describe_intake(lead, options)) for lead in leads]
             with patch('main.flag', side_effect=lambda name, default=False: name == 'RADAR_MVP_ENABLED'):
-                result = main.save_scan(store, hints, quota=1)
-            self.assertEqual(result['added'], 2)
-            self.assertEqual(result['deferred'], 2)
+                # Первый заказ уже в базе и уже в очереди: повтор не должен занимать слот.
+                main.save_scan(store, hints[:1], auto_pipeline=True, quota=1)
+                first = main.save_scan(store, hints, quota=1)
+                second = main.save_scan(store, hints, quota=1)
+            self.assertEqual([first[key] for key in ('added', 'queued', 'deferred')], [2, 1, 1],
+                             'повтор не занимает слот: два новых лида сохранены, один поставлен в очередь')
+            self.assertEqual([second[key] for key in ('added', 'queued', 'deferred')], [0, 1, 0],
+                             'повторный прогон ставит в очередь отложенный лид и ничего лишнего')
+            self.assertEqual(len(store.jobs()), 3, 'по одному заданию на лид, без дублей')
+            def decision(row):
+                intake = row.get('intake')
+                return intake.get('decision') if isinstance(intake, dict) else ''
+            deferred = [row for row in store.list() if decision(row) == 'scan_quota']
+            self.assertEqual(deferred, [], 'ни один лид не остался «сверх лимита очереди»')
 
 
 if __name__ == '__main__':

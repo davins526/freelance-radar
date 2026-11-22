@@ -64,7 +64,12 @@ class RC2Tests(unittest.TestCase):
             scan = lambda: search_sources(self.store, {'sources': ['openradar'], 'limit': 2})['items'][0]
             report = scan()
             self.assertEqual([report[k] for k in ('added', 'queued', 'deferred', 'no_signal')], [5, 2, 2, 1])
-            self.assertEqual([scan()['queued'], len(self.store.jobs())], [0, 2])
+            # Contract change, deliberate (t_c7131de1): a repeat no longer occupies a quota
+            # slot, so the second run over the same window queues the two candidates that
+            # were deferred the first time ([0, 2] before) and creates no duplicate jobs.
+            second = scan()
+            self.assertEqual([second['added'], second['queued'], second['deferred']], [0, 2, 0])
+            self.assertEqual(len(self.store.jobs()), 4)
             for _ in range(2):
                 # OpenRadar is not in RADAR_CLOUD_SOURCES here, so the stage is skipped by
                 # configuration and the job is recorded as `skipped`, not as a verdict.

@@ -53,13 +53,11 @@ def load_env(path: Path):
         os.environ.setdefault(key, value)
 
 
-class ScanBudget:
-    """Run-wide ceiling on *new* leads, shared by every source of one scan.
+class Slots:
+    """Reserve/release accounting for a ceiling on *new* rows.
 
-    A per-source quota is not enough: five profile sources at 60 each can add 300 leads
-    in a single click. The operator's rule is «no more than N new leads per run», so the
-    budget is reserved before an insert and released when the row turned out to be a
-    repeat. A slot is never double-counted, even when sources finish in parallel.
+    A slot is held before the insert and given back when the row turned out to be a repeat,
+    so an already-known order never displaces a new one from the same window.
     """
 
     def __init__(self, limit):
@@ -84,6 +82,27 @@ class ScanBudget:
             return self.reserved
 
 
+class ScanBudget(Slots):
+    """Run-wide ceiling on *new* leads, shared by every source of one scan.
+
+    A per-source quota is not enough: five profile sources at 60 each can add 300 leads
+    in a single click. The operator's rule is «no more than N new leads per run», so the
+    budget is reserved before an insert and released when the row turned out to be a
+    repeat. A slot is never double-counted, even when sources finish in parallel.
+    """
+
+
+class SourceQuota(Slots):
+    """Per-source ceiling on *new* leads put into the processing queue in one scan.
+
+    The slot must be held by a new lead only. On a large board the first N candidates by
+    priority used to be repeats: they occupied the whole quota, so every new order from an
+    older page was stored with the `scan_quota` decision and never queued — and the next
+    run repeated the same split, so those orders were never processed. Reserved before the
+    upsert and released when the row turned out to be a repeat, exactly like the run budget.
+    """
+
+
 def scan_budget():
     """``RADAR_SCAN_MAX_NEW`` — сколько новых лидов прогон может добавить всего."""
     return ScanBudget(number('RADAR_SCAN_MAX_NEW', 60, 1, 500))
@@ -96,10 +115,11 @@ def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=Non
     qualify = flag('RADAR_MVP_ENABLED')
     classify = not qualify and bool(cloud_configuration()[1])
     result.setdefault('skipped', 0)
+    slots = SourceQuota(quota) if quota is not None else None
     def reserve():
         """Слот прогона: бюджет считает строки, которые прогон добавляет в базу."""
         return budget is None or budget.reserve()
-    def save(lead, enqueue, queued=None, reserved=False):
+    def save(lead, enqueue, queued=None, reserved=False, slot=None, deferred=None):
         arguments = {'classify': classify, 'auto_pipeline': enqueue}
         if queued is not None:
             arguments['queued'] = queued
@@ -109,6 +129,13 @@ def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=Non
         if reserved and budget is not None and outcome != 'added':
             # Слот прогона занимает только новый лид: повтор уже известного не тратит бюджет.
             budget.release()
+        if slot is not None and outcome != 'added':
+            # Слот квоты источника занимает только новый лид: повтор возвращает его, иначе
+            # известные заказы с первых страниц вытесняют новые с более старых.
+            slot.release()
+        if deferred and outcome == 'added':
+            # «Отложен» — новый лид, которому не хватило слота; повтор не считается.
+            result[deferred] += 1
         if on_progress:
             on_progress(result)
     def skip():
@@ -126,28 +153,30 @@ def save_scan(store, leads, auto_pipeline=False, *, result=None, on_progress=Non
                 skip()
     finally:
         if pending:
+            # Only the quota path collects pending candidates, so the slots always exist here.
+            assert slots is not None
             # The adapter window is bounded. Preserve a partially received window on source failure.
             queued = []
             result.update(queued=0, deferred=0, no_signal=0)
             seen = set()
-            slots = 0
             for lead in sorted(pending, key=lambda row: -row['intake']['priority']):
                 identity = (lead['source'], lead['external_id'])
                 if identity in seen:
                     continue
                 seen.add(identity)
                 hint = lead['intake']
-                permitted = hint['priority'] > 0 and slots < quota
+                signal = hint['priority'] > 0
+                permitted = signal and slots.reserve()
                 reserved = reserve()
                 if not reserved:
+                    if permitted:
+                        slots.release()
                     skip()
                     continue
-                slots += int(permitted)
-                reason = 'candidate' if permitted else 'scan_quota' if hint['priority'] else 'no_signal'
+                reason = 'candidate' if permitted else 'scan_quota' if signal else 'no_signal'
                 lead = {**lead, 'intake': {**hint, 'decision': reason}}
-                if not permitted:
-                    result['deferred' if hint['priority'] else 'no_signal'] += 1
-                save(lead, permitted, queued, reserved)
+                save(lead, permitted, queued, reserved, slot=slots if permitted else None,
+                     deferred=None if permitted else 'deferred' if signal else 'no_signal')
             result['queued'] = len(queued)
     if not result.get('skipped'):
         # Форма ответа не меняется, когда бюджет прогона не исчерпан.

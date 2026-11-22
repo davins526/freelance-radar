@@ -38,7 +38,7 @@ from radar.transport import ProviderError
 ROOT = Path(__file__).resolve().parent
 STATUSES = set(CRM_STATUSES)
 APP_NAME = 'Radar Project'
-VERSION = '0.5.2'
+VERSION = '0.5.3'
 
 
 ENV_ENCODINGS = ('utf-8-sig', 'utf-16', 'cp1251')

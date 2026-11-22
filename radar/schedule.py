@@ -217,13 +217,18 @@ class Scheduler:
         config = self.config_factory()
         if not config.enabled:
             return {'started': False, 'reason': 'disabled'}
+        # A cycle whose thread died (or whose collection never returned) leaves its row
+        # `running`; without this the scheduler would wait for a restart to collect again.
+        # The same 30-minute threshold that guards a restart applies here.
+        recovered = self.recover()
         if self._running():
-            return {'started': False, 'reason': 'already_running'}
+            return {'started': False, 'reason': 'already_running', 'recovered': recovered}
         last = self._last_run()
         last_started = _parse_stamp(last['started_at']) if last else None
         if not config.due(last_started):
-            return {'started': False, 'reason': 'not_due' if config.in_window() else 'night'}
-        return {**self.start('schedule'), 'reason': 'started'}
+            return {'started': False, 'reason': 'not_due' if config.in_window() else 'night',
+                    'recovered': recovered}
+        return {**self.start('schedule'), 'reason': 'started', 'recovered': recovered}
 
     def _execute(self, run_id):
         config = self.config_factory()

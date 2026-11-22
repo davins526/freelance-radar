@@ -1,0 +1,33 @@
+ranking_golden.json: размечено 60, релевантных 34, в ленте 36, precision 0.944, recall 1.0, precision@10 0.9
+  утечки: #120 Автоматизация магазинов; #12 написать програму с согласованную с 1с. память ушло с прогам
+  ворота: not_1c=16, resume=2, other_role=2, offer=2, study=1, equipment=1
+ranking_holdout.json: размечено 37, релевантных 0, в ленте 0, precision None, recall None, precision@10 None
+  ворота: not_1c=37
+source_audit.json: размечено 79, релевантных 11, в ленте 12, precision 0.917, recall 1.0, precision@10 0.9
+  утечки: #120 Автоматизация магазинов
+  ворота: not_1c=65, offer=1, resume=1
+
+источник         размечено  релев.  в ленте  мусор в ленте
+openradar               59      27       29          0.069
+hh                      35       0        0          0.000
+fl                      27      12       13          0.077
+freelancehunt           25       0        0          0.000
+freelance_ru            22       0        0          0.000
+1clancer                 4       4        4          0.000
+weblancer                4       2        2          0.000
+manual                   1       0        0          0.000
+
+ложные ворота: было 6/26 = 0.2308 (QA 0.2308), стало 0/20 = 0.0
+  освобождено: #291 Обучение работе в конфигурации 1С:Транспортная логистика, эк (other_role); #292 Восстановить исходный код конфигурации 1С из APK мобильного  (not_1c); #293 Написать обработку трансляции контрагентов и их договоров из (other_role); #295 Интеграция ут 10.3.88.3 с облачной онлайн кассой атолл (not_1c); #303 Консультация по комплексной автоматизации. (not_1c); #322 Доработать расширение, наполнение КМ (ЧЗ) расходные накладны (not_1c)
+
+OK   false_gate_rate (false_gate_sample.json): 0.0 (порог 0.05)
+OK   precision (ranking_golden.json): 0.944 (порог 0.9)
+OK   recall (ranking_golden.json): 1.0 (порог 0.8)
+OK   precision (source_audit.json): 0.917 (порог 0.9)
+OK   recall (source_audit.json): 1.0 (порог 0.8)
+OK   noise in feed (openradar): 0.069 (порог 0.1)
+OK   noise in feed (fl): 0.077 (порог 0.1)
+OK   noise in feed (1clancer): 0.0 (порог 0.1)
+OK   noise in feed (weblancer): 0.0 (порог 0.1)
+
+ranking: ranking/2+r5:2100e0c4ce · итог: OK

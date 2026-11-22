@@ -948,7 +948,7 @@
       ${task ? `<span class="chip task-chip">${escapeHtml(task)}</span>` : ''}
       <dl class="chat-card-fields">
         <div><dt>Бюджет</dt><dd class="chat-budget">${escapeHtml(budget || 'Не указан')}</dd></div>
-        <div><dt>Оценка Radar</dt><dd class="chat-score">${scoreMarkup(item.commercial?.attractiveness ?? item.score)}</dd></div>
+        <div><dt>Оценка Radar</dt><dd class="chat-score">${scoreMarkup(item.rank_score ?? item.commercial?.attractiveness ?? item.score)}</dd></div>
       </dl>
       ${summary ? `<div class="chat-summary"><span class="fieldlabel">${item.reason ? 'Почему подходит' : 'Кратко о задаче'}</span><p>${escapeHtml(summary)}</p></div>` : ''}
       <footer>${href ? `<a class="chat-card-link" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">Открыть объявление <span aria-hidden="true">↗</span></a>` : '<span class="muted-text">Ссылка не указана</span>'}</footer>`;

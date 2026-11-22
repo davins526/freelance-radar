@@ -130,20 +130,26 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(lead['description_excerpt'])
 
     def test_chat_uses_authoritative_lead_fields(self):
-        _, imported = self.post('/api/leads/import', {'title':'Чат: реальное название', 'description':'Описание'})
+        _, imported = self.post('/api/leads/import', {
+            'title':'Чат: реальное название', 'description':'Доработка 1С:Управление торговлей — обмен с сайтом',
+            'url':'https://fl.ru/projects/73130'})
         lead_id = imported['id']
         reply = {'answer':'Подборка', 'recommendations':[
             {'id':lead_id,'reason':'Подходит','title':'Выдуманное название','salary_from':999},
             {'id':-1,'reason':'Не существует'}]}
-        with patch('main.CloudAnalyzer.from_environment') as factory:
+        with patch.dict(os.environ, {'RADAR_CLOUD_SOURCES':'fl,manual,1clancer,kwork'}), \
+             patch('main.CloudAnalyzer.from_environment') as factory:
             factory.return_value.chat.return_value = json.dumps(reply)
             _, result = self.post('/api/v1/chat', {'messages':['Топ заказов']})
         card, = result['recommendations']
         self.assertEqual((card['id'],card['title'],card['salary_from']), (lead_id,'Чат: реальное название',None))
 
     def test_chat_recovers_numbered_markdown_recommendations(self):
-        _, imported = self.post('/api/leads/import', {'title':'Доработать ОСВ', 'description':'Отчёт'})
-        with patch('main.CloudAnalyzer.from_environment') as factory:
+        _, imported = self.post('/api/leads/import', {
+            'title':'Доработать ОСВ', 'description':'Обмен товарами с 1С:Управление торговлей',
+            'url':'https://fl.ru/projects/73132'})
+        with patch.dict(os.environ, {'RADAR_CLOUD_SOURCES':'fl,manual,1clancer,kwork'}), \
+             patch('main.CloudAnalyzer.from_environment') as factory:
             factory.return_value.chat.return_value = (
                 f"Топ заказов\n\n**1. id {imported['id']} — score 82** — ОСВ\n"
                 "Подходит по навыкам.\nhttps://example.org/fictional")
@@ -152,12 +158,39 @@ class ServerTests(unittest.TestCase):
         self.assertEqual((card['title'], card['reason']), ('Доработать ОСВ','Подходит по навыкам.'))
         self.assertNotIn('**', result['answer'])
 
+    def test_chat_empty_selection_names_the_reason_without_a_model_call(self):
+        self.post('/api/leads/import', {'title':'Пустая выборка 1С', 'description':'Доработка 1С:Управление торговлей',
+                                        'url':'https://fl.ru/projects/73134'})
+        with patch.dict(os.environ, {'RADAR_CLOUD_SOURCES':''}), \
+             patch('main.CloudAnalyzer.from_environment') as factory:
+            _, result = self.post('/api/v1/chat', {'messages':['Топ заказов']})
+        factory.assert_not_called()
+        self.assertEqual(result['recommendations'], [])
+        self.assertEqual(result['notice'], 'sources')
+        self.assertIn('RADAR_CLOUD_SOURCES', result['answer'])
+
+    def test_chat_provider_error_is_its_own_message(self):
+        from radar.transport import ProviderError
+        self.post('/api/leads/import', {'title':'Сбой модели 1С', 'description':'Доработка 1С:Управление торговлей',
+                                        'url':'https://fl.ru/projects/73135'})
+        with patch.dict(os.environ, {'RADAR_CLOUD_SOURCES':'fl,manual,1clancer,kwork'}), \
+             patch('main.CloudAnalyzer.from_environment') as factory:
+            factory.return_value.chat.side_effect = ProviderError('провайдер недоступен', status=503)
+            _, result = self.post('/api/v1/chat', {'messages':['Топ заказов']})
+        self.assertEqual(result['notice'], 'provider_error')
+        self.assertEqual(result['recommendations'], [])
+        self.assertIn('Модель не ответила', result['answer'])
+        self.assertIn('провайдер недоступен', result['answer'])
+
     def test_numbered_titles_and_links_without_ids(self):
-        self.post('/api/leads/import', {'title':'Доработать ОСВ', 'description':'Отчёт', 'url':'https://1clancer.ru/task/79712'})
-        self.post('/api/leads/import', {'title':'Изменить форму', 'description':'Правки'})
+        self.post('/api/leads/import', {'title':'Доработать ОСВ', 'description':'Обмен с 1С:Управление торговлей',
+                                        'url':'https://1clancer.ru/task/79712'})
+        self.post('/api/leads/import', {'title':'Изменить форму', 'description':'Правки обработки 1С:Управление торговлей',
+                                        'url':'https://fl.ru/projects/73133'})
         response = ('Привет! Топ-2\n\n**1. ОСВ — 82, 1clancer**\nПодходит.\n'
                     'https://1clancer.ru/task/79712\n\n**2. Изменить форму — 72, fl.ru**\nОписание')
-        with patch('main.CloudAnalyzer.from_environment') as factory:
+        with patch.dict(os.environ, {'RADAR_CLOUD_SOURCES':'fl,manual,1clancer,kwork'}), \
+             patch('main.CloudAnalyzer.from_environment') as factory:
             factory.return_value.chat.return_value = response
             _, result = self.post('/api/v1/chat', {'messages':['Топ 2']})
         self.assertEqual([c['title'] for c in result['recommendations']], ['Доработать ОСВ','Изменить форму'])

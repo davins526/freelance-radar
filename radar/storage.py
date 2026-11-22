@@ -581,6 +581,22 @@ class Store:
         # Registered on every connection: the SQL filters and Store.unpack must agree.
         con.create_function('task_kind', 7, taskkind.sql, deterministic=True)
 
+    def chat_totals(self):
+        """Three counts behind the chat's empty-selection explanation (read-only).
+
+        ``total`` is the whole base, ``gated`` what the hard gates kept out of the feed and
+        ``feed`` what the chat is allowed to look at. They let the answer say «в базе 337,
+        в ленте 195» instead of the misleading «лидов нет».
+        """
+        with self.connect() as con:
+            self._fold(con)
+            where, args = self._lead_filter(route='feed', live_only=True, include_duplicates=False)
+            total = con.execute('SELECT COUNT(*) FROM leads').fetchone()[0]
+            gated = con.execute(
+                "SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')<>''").fetchone()[0]
+            feed = con.execute('SELECT COUNT(*) FROM leads' + where, args).fetchone()[0]
+        return {'total': total, 'gated': gated, 'feed': feed}
+
     def feed_counts(self, status='all', work_mode='all', **filters):
         where, args = self._lead_filter(status=status, **filters)
         summary_where, summary_args = self._lead_filter(work_mode=work_mode, **filters)

@@ -5,6 +5,8 @@ import html
 import re
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlsplit
+
 from .search import PROJECT_FORMAT, SMALL_PROJECT
 
 TASK_TYPES = ('development', 'consultation', 'other', 'unclear')
@@ -12,11 +14,11 @@ TASK_TYPES = ('development', 'consultation', 'other', 'unclear')
 CONFIG_PATTERNS = {
     'РКБ / ЖКХ': r'\bркб\b|расч[её]т(?:а)?\s+квартплат|жкх|жилищн[о-]?коммунальн',
     'БП': r'\bбп\b|\bбп\s*3(?:\.0)?\b|\b1\s*[сc]\s*:\s*бухгалтер|бухгалтерия\s+предприятия',
-    'УТ': r'\bут\s*11\b|\b1\s*[сc]\s*:\s*управление\s+торговл|управление\s+торговл',
+    'УТ': r'\bут\s*(?:10|11)(?:\.\d+)*\b|\b1\s*[сc]\s*:\s*управление\s+торговл|управление\s+торговл',
     'ЗУП': r'\bзуп\b|зарплата\s+и\s+управление\s+персонал',
     'УНФ': r'\bунф\b|управление\s+нашей\s+фирм',
     'ERP': r'\berp\b|\bерп\b|управление\s+предприятием\s+2',
-    'КА': r'\bка\s*2\b|комплексная\s+автоматизация',
+    'КА': r'\bка\s*2\b|комплексн\w*\s+автоматизац\w*',
     'УПП': r'\bупп\b|управление\s+производственным\s+предприятием',
     'Документооборот': r'1\s*[сc]\s*:\s*документооборот',
 }
@@ -29,7 +31,32 @@ MODIFIED_RE = re.compile(r'типов\w*\s+с\s+доработк\w*|дорабо
 TYPICAL_RE = re.compile(r'типов\w*\s+конфигурац\w*|конфигурац\w*\s+типов\w*|чист\w*\s+типов\w*', re.I)
 FULL_RE = re.compile(r'полный\s+рабочий\s+день|полная\s+занятость|работа\s+в\s+офисе|5/2\b', re.I)
 ONE_C_RE = re.compile(r'(?<!\w)1\s*[сc]\b(?!\s*[-–—:]?\s*(?:битрикс|bitrix))|\b(?:ркб|зуп|унф|упп)\b', re.I)
-ONE_C_SOURCES = {'1clancer', 'weblancer', 'yellowhub'}
+# Sources that are 1C-only by design: every publication there is about 1C:Enterprise.
+# General-purpose boards and aggregators (openradar, fl, weblancer, hh, freelancehunt,
+# freelance_ru, kwork, telegram) are NOT in this set: their feeds carry WordPress, Bitrix
+# and design jobs, and «1С-Битрикс» is a CMS, not the 1C platform. Trusting the source
+# instead of the text put a Bitrix-developer vacancy into the 1C feed.
+#
+# ``infostart`` was measured for this set and rejected: it is the 1C exchange, but its
+# order feed also carries telephony and cash-register work (QA sample ids 306, 313), so a
+# source-level «1C by definition» would leak them. The two orders that the text patterns
+# missed are covered by the patterns instead: «ут 10.3» (УТ 10 was not matched, only УТ 11)
+# and «комплексной автоматизации» (only the nominative form matched) — ids 295, 303.
+# ``kwork`` carries web/design orders (id 226) and a Telegram channel is only as 1C-specific
+# as its origin link, which ``origin_is_1c`` checks per publication.
+ONE_C_SOURCES = {'1clancer', 'yellowhub'}
+# 1C exchanges: a Telegram post that links to one of them is a 1C order even when the
+# fragment does not repeat the platform name.
+ONE_C_BOARDS = ('infostart.ru', '1clancer.ru', 'yellowhub.ru')
+
+
+def origin_is_1c(url: str | None) -> bool:
+    """True when the publication links to an exchange that trades only in 1C orders."""
+    try:
+        host = (urlsplit(url or '').hostname or '').lower().removeprefix('www.')
+    except ValueError:
+        return False
+    return any(host == board or host.endswith('.' + board) for board in ONE_C_BOARDS)
 
 
 def plain_text(value: str | None) -> str:

@@ -1,0 +1,1092 @@
+{
+  "generated_at": "2026-11-22T06:30:51",
+  "repo": "<repo>",
+  "db": "<repo>\\data\\radar-mvp-test.sqlite3",
+  "backup": "<repo>\\data\\backup-t_c4b3b20f-20261122-0615.sqlite3",
+  "scope": {
+    "max_leads": 20,
+    "selected": 20,
+    "ids": [
+      230,
+      242,
+      243,
+      261,
+      263,
+      269,
+      271,
+      279,
+      280,
+      289,
+      245,
+      298,
+      122,
+      143,
+      145,
+      164,
+      15,
+      225,
+      203,
+      112
+    ],
+    "sources": [
+      "1clancer",
+      "fl",
+      "infostart",
+      "kwork",
+      "openradar",
+      "weblancer"
+    ],
+    "cloud_sources_env": [
+      "infostart",
+      "openradar",
+      "fl",
+      "kwork",
+      "1clancer",
+      "weblancer"
+    ],
+    "dotenv_cloud_sources_unchanged": "manual"
+  },
+  "budget": {
+    "RADAR_DAILY_MODEL_CALLS": 40,
+    "max_jev_calls": 20,
+    "max_deepseek_calls": 20,
+    "RADAR_MAX_RETRIES": 0,
+    "RADAR_DEEP_REVIEW": 1,
+    "spent_calls": 40,
+    "spent_jev": 20,
+    "spent_deepseek": 20
+  },
+  "before": {
+    "leads": 337,
+    "model_calls": 3,
+    "model_calls_today": 0,
+    "jobs": {
+      "completed": 2,
+      "queued": 105,
+      "skipped": 42
+    }
+  },
+  "after": {
+    "leads": 337,
+    "model_calls": 43,
+    "jobs": {
+      "completed": 42,
+      "queued": 94,
+      "skipped": 35
+    }
+  },
+  "totals": {
+    "calls": 40,
+    "jev_tokens": 32597,
+    "deep_tokens": 51194,
+    "jev_prompt": 26957,
+    "jev_completion": 5640,
+    "deep_prompt": 31168,
+    "deep_completion": 20026,
+    "jev_cost": 0.199482,
+    "deep_cost": 0.222544,
+    "total_cost_rub": 0.422026,
+    "cost_per_lead_rub": 0.021101,
+    "cost_per_keep_rub": 0.032464,
+    "cost_per_quality_keep_rub": 0.035169,
+    "cost_per_real_order_rub": 0.023446,
+    "catalogue_per_1k_interpretation_rub": 422.03,
+    "seconds": 173.2
+  },
+  "verdicts": {
+    "routes": {
+      "REVIEW": 7,
+      "KEEP": 13
+    },
+    "task_kinds": {
+      "development": 15,
+      "consultation": 4,
+      "unclear": 1
+    },
+    "keep_correct": 12,
+    "keep_precision": 0.923,
+    "real_orders": 18,
+    "keep_recall": 0.667,
+    "review_under_confident": 5,
+    "false_keep": 1,
+    "reject": 0,
+    "dev": 15,
+    "cons": 4,
+    "outside_dev_cons": 1
+  },
+  "integrity": {
+    "non_selected_leads_changed": 317,
+    "non_selected_jobs_changed": 0,
+    "non_selected_leads_changed_excluding_ranking": 0,
+    "ranking_refresh": {
+      "leads": 317,
+      "reason": "Store._maybe_rescore on app open: freshness decay, RANK_REFRESH_MINUTES=15",
+      "columns": [
+        "rank_explanation",
+        "rank_factors",
+        "rank_score",
+        "ranked_at"
+      ],
+      "score_changed": 18,
+      "gates_changed": 0,
+      "model_calls": 0,
+      "qualification_fields": 0
+    },
+    "leads_removed": [],
+    "jobs_removed": [],
+    "new_jobs": [
+      150,
+      151,
+      152,
+      153,
+      154,
+      155,
+      156,
+      157,
+      158,
+      159,
+      160,
+      161,
+      162,
+      163,
+      164,
+      165,
+      166,
+      167,
+      168,
+      169,
+      170,
+      171
+    ],
+    "new_jobs_all_selected": true,
+    "model_calls_outside_selection": [
+      {
+        "lead_id": 1,
+        "c": 2
+      }
+    ],
+    "intelligence_runs_added": 40
+  },
+  "leads": [
+    {
+      "id": 230,
+      "source": "infostart",
+      "title": "Разработчик 1С (БП КОРП / УТ 11.5 / ЗУП 3.1): автоматизация бухгалтерии. ИП",
+      "url": "https://infostart.ru/project/#/orders/2851354",
+      "budget": {
+        "from": 300000,
+        "to": 300000,
+        "currency": "RUB"
+      },
+      "route": "REVIEW",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.35,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "спорно (похоже на вакансию)",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1302,
+          "completion_tokens": 282,
+          "total_tokens": 1584,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009635,
+          "duration_ms": 971
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1545,
+          "completion_tokens": 964,
+          "total_tokens": 2509,
+          "cost_field": null,
+          "estimated_cost_rub": 0.010802,
+          "duration_ms": 5190
+        }
+      ],
+      "tokens": 4093,
+      "estimated_cost_rub": 0.020437
+    },
+    {
+      "id": 242,
+      "source": "infostart",
+      "title": "Доработка «Обмен данными с ЕАптека» для конфигурации Бухгалтерия предприятия 3.0",
+      "url": "https://infostart.ru/project/#/orders/2829262",
+      "budget": {
+        "from": 5000,
+        "to": 5000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.4,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1264,
+          "completion_tokens": 282,
+          "total_tokens": 1546,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009354,
+          "duration_ms": 919
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1520,
+          "completion_tokens": 1118,
+          "total_tokens": 2638,
+          "cost_field": null,
+          "estimated_cost_rub": 0.011984,
+          "duration_ms": 6044
+        }
+      ],
+      "tokens": 4184,
+      "estimated_cost_rub": 0.021338
+    },
+    {
+      "id": 243,
+      "source": "infostart",
+      "title": "Обновление нетиповой конфигурации",
+      "url": "https://infostart.ru/project/#/orders/2828820",
+      "budget": {
+        "from": 5000,
+        "to": 5000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.45,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1174,
+          "completion_tokens": 282,
+          "total_tokens": 1456,
+          "cost_field": null,
+          "estimated_cost_rub": 0.008688,
+          "duration_ms": 1079
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1466,
+          "completion_tokens": 1129,
+          "total_tokens": 2595,
+          "cost_field": null,
+          "estimated_cost_rub": 0.011964,
+          "duration_ms": 6523
+        }
+      ],
+      "tokens": 4051,
+      "estimated_cost_rub": 0.020652
+    },
+    {
+      "id": 261,
+      "source": "infostart",
+      "title": "Подвисание КЛАВИАТУРЫ после Подключение сканера к 1С Предприятие 8.3 в режиме совместимости с 8.2»",
+      "url": "https://infostart.ru/project/#/orders/2800920",
+      "budget": {
+        "from": 15000,
+        "to": 15000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.45,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1362,
+          "completion_tokens": 282,
+          "total_tokens": 1644,
+          "cost_field": null,
+          "estimated_cost_rub": 0.010079,
+          "duration_ms": 939
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1604,
+          "completion_tokens": 1204,
+          "total_tokens": 2808,
+          "cost_field": null,
+          "estimated_cost_rub": 0.01284,
+          "duration_ms": 6361
+        }
+      ],
+      "tokens": 4452,
+      "estimated_cost_rub": 0.022919
+    },
+    {
+      "id": 263,
+      "source": "infostart",
+      "title": "Консультация специалиста 1С, подбор программного продукта",
+      "url": "https://infostart.ru/project/#/orders/2793336",
+      "budget": {
+        "from": 10000,
+        "to": 10000,
+        "currency": "RUB"
+      },
+      "route": "REVIEW",
+      "task_kind": "consultation",
+      "task_kind_source": "dossier",
+      "dev_cons": "CONS",
+      "dossier_built": true,
+      "dossier_confidence": 0.55,
+      "dossier_recommendation": "respond",
+      "estimated_hours": null,
+      "assessment": "недоуверенный REVIEW",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1252,
+          "completion_tokens": 282,
+          "total_tokens": 1534,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009265,
+          "duration_ms": 931
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1512,
+          "completion_tokens": 1208,
+          "total_tokens": 2720,
+          "cost_field": null,
+          "estimated_cost_rub": 0.012688,
+          "duration_ms": 6881
+        }
+      ],
+      "tokens": 4254,
+      "estimated_cost_rub": 0.021953
+    },
+    {
+      "id": 269,
+      "source": "infostart",
+      "title": "Доработка «QR-штрихкод на кассовом чеке»",
+      "url": "https://infostart.ru/project/#/orders/2782351",
+      "budget": {
+        "from": 10000,
+        "to": 10000,
+        "currency": "RUB"
+      },
+      "route": "REVIEW",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.35,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "недоуверенный REVIEW",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1162,
+          "completion_tokens": 282,
+          "total_tokens": 1444,
+          "cost_field": null,
+          "estimated_cost_rub": 0.008599,
+          "duration_ms": 904
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1478,
+          "completion_tokens": 948,
+          "total_tokens": 2426,
+          "cost_field": null,
+          "estimated_cost_rub": 0.01054,
+          "duration_ms": 5572
+        }
+      ],
+      "tokens": 3870,
+      "estimated_cost_rub": 0.019139
+    },
+    {
+      "id": 271,
+      "source": "infostart",
+      "title": "Доработка «Автоматическое заполнение ЭТРН для торговых сетей в 1С: ГЛН, ИнфоПоля и сопроводительные документы»",
+      "url": "https://infostart.ru/project/#/orders/2780668",
+      "budget": {
+        "from": 5000,
+        "to": 5000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.45,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1294,
+          "completion_tokens": 282,
+          "total_tokens": 1576,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009576,
+          "duration_ms": 874
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1534,
+          "completion_tokens": 975,
+          "total_tokens": 2509,
+          "cost_field": null,
+          "estimated_cost_rub": 0.010868,
+          "duration_ms": 5643
+        }
+      ],
+      "tokens": 4085,
+      "estimated_cost_rub": 0.020444
+    },
+    {
+      "id": 279,
+      "source": "infostart",
+      "title": "Доработка «Многофункциональная компонента для мобильной платформы: широковещательные сообщения (broadcasts), буфер обмена (clipboard), Bluetooth»",
+      "url": "https://infostart.ru/project/#/orders/2777772",
+      "budget": {
+        "from": 5000,
+        "to": 5000,
+        "currency": "RUB"
+      },
+      "route": "REVIEW",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.4,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "недоуверенный REVIEW",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1350,
+          "completion_tokens": 282,
+          "total_tokens": 1632,
+          "cost_field": null,
+          "estimated_cost_rub": 0.00999,
+          "duration_ms": 934
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1550,
+          "completion_tokens": 931,
+          "total_tokens": 2481,
+          "cost_field": null,
+          "estimated_cost_rub": 0.010548,
+          "duration_ms": 5348
+        }
+      ],
+      "tokens": 4113,
+      "estimated_cost_rub": 0.020538
+    },
+    {
+      "id": 280,
+      "source": "infostart",
+      "title": "Доработка «Загрузка цен ЖНВЛП напрямую с сайта ГРЛС для конфигурации “Управление аптечной сетью”»",
+      "url": "https://infostart.ru/project/#/orders/2775722",
+      "budget": {
+        "from": 10000,
+        "to": 10000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.45,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1223,
+          "completion_tokens": 282,
+          "total_tokens": 1505,
+          "cost_field": null,
+          "estimated_cost_rub": 0.00905,
+          "duration_ms": 929
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1512,
+          "completion_tokens": 947,
+          "total_tokens": 2459,
+          "cost_field": null,
+          "estimated_cost_rub": 0.0106,
+          "duration_ms": 7292
+        }
+      ],
+      "tokens": 3964,
+      "estimated_cost_rub": 0.01965
+    },
+    {
+      "id": 289,
+      "source": "infostart",
+      "title": "Создать внешнюю обработку для 1с ЗУП",
+      "url": "https://infostart.ru/project/#/orders/2810204",
+      "budget": {
+        "from": 5000,
+        "to": 5000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.55,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1277,
+          "completion_tokens": 282,
+          "total_tokens": 1559,
+          "cost_field": null,
+          "estimated_cost_rub": 0.00945,
+          "duration_ms": 924
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1535,
+          "completion_tokens": 1020,
+          "total_tokens": 2555,
+          "cost_field": null,
+          "estimated_cost_rub": 0.01123,
+          "duration_ms": 6262
+        }
+      ],
+      "tokens": 4114,
+      "estimated_cost_rub": 0.02068
+    },
+    {
+      "id": 245,
+      "source": "infostart",
+      "title": "Нужны консультационные услуги по УТ11.5 (последний релиз) +1С WMS",
+      "url": "https://infostart.ru/project/#/orders/2826121",
+      "budget": {
+        "from": null,
+        "to": null,
+        "currency": ""
+      },
+      "route": "REVIEW",
+      "task_kind": "consultation",
+      "task_kind_source": "dossier",
+      "dev_cons": "CONS",
+      "dossier_built": true,
+      "dossier_confidence": 0.5,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "недоуверенный REVIEW",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1258,
+          "completion_tokens": 282,
+          "total_tokens": 1540,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009309,
+          "duration_ms": 882
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1511,
+          "completion_tokens": 964,
+          "total_tokens": 2475,
+          "cost_field": null,
+          "estimated_cost_rub": 0.010734,
+          "duration_ms": 5518
+        }
+      ],
+      "tokens": 4015,
+      "estimated_cost_rub": 0.020043
+    },
+    {
+      "id": 298,
+      "source": "infostart",
+      "title": "нужен консультант 1с в унф который поможет с закрытием месяца",
+      "url": "https://infostart.ru/project/#/orders/2779009",
+      "budget": {
+        "from": null,
+        "to": null,
+        "currency": ""
+      },
+      "route": "KEEP",
+      "task_kind": "consultation",
+      "task_kind_source": "dossier",
+      "dev_cons": "CONS",
+      "dossier_built": true,
+      "dossier_confidence": 0.55,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1152,
+          "completion_tokens": 282,
+          "total_tokens": 1434,
+          "cost_field": null,
+          "estimated_cost_rub": 0.008525,
+          "duration_ms": 925
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1468,
+          "completion_tokens": 579,
+          "total_tokens": 2047,
+          "cost_field": null,
+          "estimated_cost_rub": 0.007568,
+          "duration_ms": 6831
+        }
+      ],
+      "tokens": 3481,
+      "estimated_cost_rub": 0.016093
+    },
+    {
+      "id": 122,
+      "source": "openradar",
+      "title": "Настроить синхронизацию товаров между 1С:УТП и Prom.ua + корректный каталог",
+      "url": "https://freelancehunt.com/project/nastroit-sinhronizatsiyu-tovarov-mezhdu-1s-utp/1665674.html",
+      "budget": {
+        "from": null,
+        "to": null,
+        "currency": ""
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.45,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1289,
+          "completion_tokens": 282,
+          "total_tokens": 1571,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009539,
+          "duration_ms": 1033
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1547,
+          "completion_tokens": 1034,
+          "total_tokens": 2581,
+          "cost_field": null,
+          "estimated_cost_rub": 0.011366,
+          "duration_ms": 5476
+        }
+      ],
+      "tokens": 4152,
+      "estimated_cost_rub": 0.020905
+    },
+    {
+      "id": 143,
+      "source": "openradar",
+      "title": "Подключение и настройка ТСД к 1С УТ11,5",
+      "url": "https://kwork.ru/projects/3273907",
+      "budget": {
+        "from": 15000,
+        "to": 15000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.55,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1261,
+          "completion_tokens": 282,
+          "total_tokens": 1543,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009331,
+          "duration_ms": 939
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1529,
+          "completion_tokens": 1102,
+          "total_tokens": 2631,
+          "cost_field": null,
+          "estimated_cost_rub": 0.011874,
+          "duration_ms": 6437
+        }
+      ],
+      "tokens": 4174,
+      "estimated_cost_rub": 0.021205
+    },
+    {
+      "id": 145,
+      "source": "openradar",
+      "title": "Доработка интеграции 1С УНФ с API Новой почты",
+      "url": "https://freelancehunt.com/project/doopratsyuvannya-integratsiyi-1s-unf-api/1664769.html",
+      "budget": {
+        "from": 4000,
+        "to": 4000,
+        "currency": "UAH"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.45,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1337,
+          "completion_tokens": 282,
+          "total_tokens": 1619,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009894,
+          "duration_ms": 2263
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1523,
+          "completion_tokens": 908,
+          "total_tokens": 2431,
+          "cost_field": null,
+          "estimated_cost_rub": 0.01031,
+          "duration_ms": 4979
+        }
+      ],
+      "tokens": 4050,
+      "estimated_cost_rub": 0.020204
+    },
+    {
+      "id": 164,
+      "source": "openradar",
+      "title": "Консультации 1С",
+      "url": "https://www.fl.ru/projects/5528610/konsultatsii-1s.html",
+      "budget": {
+        "from": null,
+        "to": null,
+        "currency": ""
+      },
+      "route": "REVIEW",
+      "task_kind": "consultation",
+      "task_kind_source": "dossier",
+      "dev_cons": "CONS",
+      "dossier_built": true,
+      "dossier_confidence": 0.35,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok (текст пустой)",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1178,
+          "completion_tokens": 282,
+          "total_tokens": 1460,
+          "cost_field": null,
+          "estimated_cost_rub": 0.008717,
+          "duration_ms": 915
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1481,
+          "completion_tokens": 791,
+          "total_tokens": 2272,
+          "cost_field": null,
+          "estimated_cost_rub": 0.00929,
+          "duration_ms": 4992
+        }
+      ],
+      "tokens": 3732,
+      "estimated_cost_rub": 0.018007
+    },
+    {
+      "id": 15,
+      "source": "fl",
+      "title": "Внести изменения в печатную форму 1С",
+      "url": "https://www.fl.ru/projects/5528891/vnesti-izmeneniya-v-pechatnuyu-formu-1s.html",
+      "budget": {
+        "from": 6000,
+        "to": 6000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.45,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok (мелкая)",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1178,
+          "completion_tokens": 282,
+          "total_tokens": 1460,
+          "cost_field": null,
+          "estimated_cost_rub": 0.008717,
+          "duration_ms": 1011
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1490,
+          "completion_tokens": 763,
+          "total_tokens": 2253,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009084,
+          "duration_ms": 4561
+        }
+      ],
+      "tokens": 3713,
+      "estimated_cost_rub": 0.017801
+    },
+    {
+      "id": 225,
+      "source": "kwork",
+      "title": "Обмен по API",
+      "url": "https://kwork.ru/projects/3274745",
+      "budget": {
+        "from": 8000,
+        "to": 24000,
+        "currency": "RUB"
+      },
+      "route": "KEEP",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.45,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ok",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1131,
+          "completion_tokens": 282,
+          "total_tokens": 1413,
+          "cost_field": null,
+          "estimated_cost_rub": 0.008369,
+          "duration_ms": 931
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1465,
+          "completion_tokens": 808,
+          "total_tokens": 2273,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009394,
+          "duration_ms": 4966
+        }
+      ],
+      "tokens": 3686,
+      "estimated_cost_rub": 0.017763
+    },
+    {
+      "id": 203,
+      "source": "1clancer",
+      "title": "настройки и запуска «1С:Кабинет сотрудника» (локальный) закрытом инфраструктурном контуре...; Цена: 120000 руб.",
+      "url": "https://1clancer.ru/task/79717",
+      "budget": {
+        "from": null,
+        "to": null,
+        "currency": ""
+      },
+      "route": "REVIEW",
+      "task_kind": "development",
+      "task_kind_source": "dossier",
+      "dev_cons": "DEV",
+      "dossier_built": true,
+      "dossier_confidence": 0.55,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "недоуверенный REVIEW",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 3248,
+          "completion_tokens": 282,
+          "total_tokens": 3530,
+          "cost_field": null,
+          "estimated_cost_rub": 0.024035,
+          "duration_ms": 1275
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 2388,
+          "completion_tokens": 1947,
+          "total_tokens": 4335,
+          "cost_field": null,
+          "estimated_cost_rub": 0.020352,
+          "duration_ms": 9102
+        }
+      ],
+      "tokens": 7865,
+      "estimated_cost_rub": 0.044387
+    },
+    {
+      "id": 112,
+      "source": "weblancer",
+      "title": "Партнер по доработке 1С 8",
+      "url": "https://www.weblancer.net/freelance/1s-programmirovanie-83/partner-po-dorabotke-1s-8-1266459/",
+      "budget": {
+        "from": null,
+        "to": null,
+        "currency": ""
+      },
+      "route": "KEEP",
+      "task_kind": "unclear",
+      "task_kind_source": "dossier",
+      "dev_cons": "",
+      "dossier_built": true,
+      "dossier_confidence": 0.4,
+      "dossier_recommendation": "review",
+      "estimated_hours": null,
+      "assessment": "ложный KEEP",
+      "calls": [
+        {
+          "stage": "qualify",
+          "model": "typesafe/jev-1.14",
+          "status": "ok",
+          "prompt_tokens": 1265,
+          "completion_tokens": 282,
+          "total_tokens": 1547,
+          "cost_field": null,
+          "estimated_cost_rub": 0.009361,
+          "duration_ms": 883
+        },
+        {
+          "stage": "deep",
+          "model": "deepseek-v4.1-flash-1017",
+          "status": "ok",
+          "prompt_tokens": 1510,
+          "completion_tokens": 686,
+          "total_tokens": 2196,
+          "cost_field": null,
+          "estimated_cost_rub": 0.008508,
+          "duration_ms": 4533
+        }
+      ],
+      "tokens": 3743,
+      "estimated_cost_rub": 0.017869
+    }
+  ]
+}

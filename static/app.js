@@ -141,9 +141,12 @@
       : 'Оценка не рассчитана';
     const gateChip = ranking.gate
       ? `<span class="chip gate-chip" title="Не проходит в основную ленту">${escapeHtml(ranking.gate_label || ranking.gate)}</span>` : '';
+    // «Успеть сейчас»: дедлайн ближе суток и мало предложений — такие заказы уходят первыми.
+    const urgentChip = item.urgent
+      ? `<span class="chip urgent-chip" title="${escapeHtml(item.urgent.reason)}">Успеть сейчас</span>` : '';
     let sourceTag = item.demo ? 'ДЕМО' : sources[item.source];
     return `<button class="lead-row" data-id="${item.id}" aria-label="Открыть: ${escapeHtml(item.title)}">
-      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? taskChip : ''}${gateChip}</span></span>
+      <span class="lead-info"><span class="lead-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span><span class="lead-meta">${sourceTag ? `<span class="${item.demo ? 'lead-demo' : ''}">${escapeHtml(sourceTag)}</span><span class="tiny-sep"></span>` : ''}${item.employer ? `<span>${escapeHtml(item.employer)}</span><span class="tiny-sep"></span>` : ''}<span class="lead-date">${fmtDate(item.published_at)}</span>${task ? taskChip : ''}${urgentChip}${gateChip}</span></span>
       <span class="config-col">${conf}</span><span class="score-col"><span class="score-pill ${scoreClass}" title="${escapeHtml(scoreTitle)}">${Number.isFinite(score) ? `${score}<span class="score-max">/100</span>` : '—'}</span></span>
       <span class="status-col"><span class="status status-${escapeHtml(item.status)}">${statuses[item.status]||'Новый'}</span></span><span class="lead-arrow" aria-hidden="true">↗</span></button>`;
   }
@@ -173,7 +176,9 @@
       for (const mode of ['dev','cons']) $('count-'+mode).textContent = counts.modes?.[mode] ?? '—';
       syncMode();
       $('queue-count').textContent=`Очередь: ${stats.queued_jobs ?? 0}`;
-      $('commercial-stats').textContent = runtime.mvp ? `Уникальные: ${stats.unique_leads} · REVIEW: ${stats.decisions?.REVIEW || 0} · REJECT: ${stats.decisions?.REJECT || 0} · Досье: ${stats.dossiers} · Заказы за 7 дней: ${stats.outcomes?.events?.won?.leads || 0}` : '';
+      const ttfr = stats.outreach?.ttfr_top10;
+      const ttfrNote = ttfr?.samples ? ` · TTFR топ-10: ${Number(ttfr.median_hours).toLocaleString('ru-RU')} ч` : '';
+      $('commercial-stats').textContent = runtime.mvp ? `Уникальные: ${stats.unique_leads} · REVIEW: ${stats.decisions?.REVIEW || 0} · REJECT: ${stats.decisions?.REJECT || 0} · Досье: ${stats.dossiers} · Заказы за 7 дней: ${stats.outcomes?.events?.won?.leads || 0}${ttfrNote}` : '';
       $('results-count').textContent=`(${counts.matched ?? state.items.length})`;
       $('demo-indicator').textContent=stats.demo ? `${stats.demo} демонстрационных объявлений — не реальные заказы` : '';
       const rows = leads.items.map(rowHtml).join('');
@@ -263,7 +268,8 @@
       const tabs = Object.entries(sections).map(([section,label])=>`<button type="button" role="tab"
         id="tab-${section}" data-section="${section}" aria-controls="panel-${section}">${label}</button>`).join('');
       const source = item.source === 'openradar' ? orderHost(link) || sources.openradar : sources[item.source] || item.source;
-      const overline = [item.demo ? 'Демо' : source, item.published_at && fmtDate(item.published_at)].filter(Boolean).join(' · ');
+      const overline = [item.demo ? 'Демо' : source, item.published_at && fmtDate(item.published_at),
+        item.urgent ? '⚡ Успеть сейчас' : ''].filter(Boolean).join(' · ');
       const description = item.description?.trim() || 'Описание не указано.';
       const preview = description.replace(/\s+/g,' ').slice(0,320).replace(/\s+\S*$/, '');
       // Explainability: every factor that produced the position is shown with its weight
@@ -367,11 +373,15 @@
           </details>
         </section>
         <section id="panel-reply" role="tabpanel" aria-labelledby="tab-reply" class="lead-pane" hidden>
-          <label class="fieldlabel" for="reply-text">Черновик отклика</label>
-          <textarea class="reply-field lead-draft" id="reply-text">${escapeHtml(item.draft_text || (hasAI && ai.draft_reply ? ai.draft_reply : item.reply))}</textarea>
-          <div class="drawer-actions"><button id="copy-reply" class="btn btn-primary">Копировать отклик</button></div>
-          ${runtime.mvp && !item.demo ? `<div class="drawer-actions"><button id="generate-draft" class="btn btn-secondary">Сгенерировать черновик</button></div>
-          <details class="lead-disclosure"><summary>Зафиксировать коммерческий результат</summary><form id="commercial-form"><select id="commercial-kind" aria-label="Событие"><option value="sent">Отклик отправлен вручную</option><option value="response">Получен ответ</option><option value="won">Заказ получен</option><option value="payment">Получена оплата</option><option value="cost">Себестоимость</option><option value="time">Затраченное время</option></select>
+          ${item.urgent ? `<p class="urgent-note">⚡ Успеть сейчас: ${escapeHtml(item.urgent.reason)}. Отклик уже собран — проверьте и отправьте вручную.</p>` : ''}
+          <label class="fieldlabel" for="reply-text">Черновик отклика под этот заказ</label>
+          <textarea class="reply-field lead-draft" id="reply-text">${escapeHtml(item.draft_text || item.reply)}</textarea>
+          <div class="drawer-actions"><button id="copy-reply" class="btn btn-primary">Копировать отклик</button>
+            ${link ? `<a class="btn btn-secondary" href="${escapeHtml(link)}" target="_blank" rel="noopener noreferrer">Открыть заказ на площадке ↗</a>` : ''}
+            ${item.demo ? '' : '<button id="mark-outreach" class="btn btn-secondary">Отметить: откликнулся</button>'}</div>
+          <p class="crm-help">Radar готовит текст и фиксирует время отклика. Сообщение заказчику отправляете вы сами — автоматической отправки нет.</p>
+          <div class="drawer-actions"><button id="generate-draft" class="btn btn-secondary">Пересобрать отклик по ТЗ</button></div>
+          ${runtime.mvp && !item.demo ? `<details class="lead-disclosure"><summary>Зафиксировать коммерческий результат</summary><form id="commercial-form"><select id="commercial-kind" aria-label="Событие"><option value="sent">Отклик отправлен вручную</option><option value="response">Получен ответ</option><option value="won">Заказ получен</option><option value="payment">Получена оплата</option><option value="cost">Себестоимость</option><option value="time">Затраченное время</option></select>
           <input id="commercial-value" class="input-field" type="number" min="0.01" step="0.01" aria-label="Сумма в рублях или время в минутах" placeholder="Сумма, ₽ / время, мин" hidden><button type="submit" class="btn btn-secondary">Зафиксировать</button></form></details>` : ''}
           <details id="lead-history" class="lead-disclosure"><summary>История и заметки</summary>
             <form id="interaction-form"><div class="crm-fields"><div><label class="fieldlabel" for="interaction-kind">Действие</label>
@@ -468,7 +478,7 @@
             if (!status) {status=document.createElement('small');step.append(status)}
             status.textContent=label;
           }
-          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен'};
+          const names={created:'Объявление получено',source_updated:'Объявление изменилось',status_changed:'Изменён статус',favorite_changed:'Избранное',pipeline_queued:'Обработка поставлена в очередь',analysis_completed:'Анализ выполнен',employer_enriched:'Карточка работодателя дополнена',enrichment_skipped:'Нет проверенных данных для обогащения',organization_verified:'Данные компании обновлены',interaction_added:'Записано взаимодействие',job_completed:'Этап завершён',job_failed:'Ошибка этапа',job_skipped:'Этап пропущен по настройке',job_recovered:'Прерванный этап возвращён в очередь',job_skipped_stale:'Этап пропущен: объявление обновилось',draft_prepared:'Черновик подготовлен',outreach_marked:'Отклик отмечен вручную',rank_outcome:'Исход для ранжирования',rank_top10_shown:'Показан в топ-10 ленты'};
           historyList.innerHTML=results.items.length?results.items.map(e=>`<div class="history-item"><div class="history-title">${escapeHtml(names[e.type]||e.type)}</div><div class="history-meta">${escapeHtml(e.created_at)} · ${escapeHtml(e.actor)}</div><div class="history-details">${escapeHtml(e.details?.note||e.details?.error|| (e.details?.stage ? 'Этап: '+e.details.stage : ''))}</div></div>`).join(''):'<p class="crm-muted">История пока пустая.</p>';
         }catch(e){historyList.textContent='Не удалось загрузить историю';}
       }
@@ -481,7 +491,20 @@
       $('generate-draft')?.addEventListener('click',async event=>{
         const button=event.currentTarget; button.disabled=true;
         try { const result=await postJson(`/api/v1/leads/${id}/draft`,{}); if(button.isConnected) $('reply-text').value=result.draft;
-          toast('Черновик готов. Проверьте его перед ручной отправкой.'); } catch(e){toast(e.message,true)} finally {button.disabled=false}
+          const note = result.warnings?.length ? ` Внимание: ${result.warnings.join('; ')}` : '';
+          toast('Отклик пересобран по ТЗ. Проверьте его перед ручной отправкой.'+note); } catch(e){toast(e.message,true)} finally {button.disabled=false}
+      });
+      $('mark-outreach')?.addEventListener('click',async event=>{
+        const button=event.currentTarget; button.disabled=true;
+        try {
+          const result=await postJson(`/api/v1/leads/${id}/outreach`,{channel:'manual'});
+          const seconds=Number(result.ttfr_seconds);
+          const spent=Number.isFinite(seconds)
+            ? (seconds<3600 ? `${Math.max(1,Math.round(seconds/60))} мин` : `${(seconds/3600).toFixed(1)} ч`) : '—';
+          toast(result.repeat ? `Отклик уже отмечен ранее · TTFR ${spent}` : `Отклик отмечен · TTFR ${spent}`);
+          if(card.isConnected) await loadHistory();
+          await refresh();
+        } catch(e){toast(e.message,true)} finally {button.disabled=false}
       });
       $('commercial-kind')?.addEventListener('change',event=>{
         $('commercial-value').hidden=!['payment','cost','time'].includes(event.target.value);

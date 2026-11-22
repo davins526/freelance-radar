@@ -134,6 +134,7 @@ def parse_orders(payload, match):
             lead['config_names'] = configs
         responses = row.get('number_responses')
         if isinstance(responses, int) and responses > 0:
+            lead['competition'] = responses
             lead['reasons'] = lead['reasons'] + [f'Конкуренция: {responses} предложений']
         if row.get('budget') in (0, None, '0'):
             lead['reasons'] = lead['reasons'] + ['Бюджет: по договорённости']

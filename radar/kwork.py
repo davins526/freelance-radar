@@ -155,6 +155,9 @@ def parse_projects(html, match, *, language='ru'):
         }, source='kwork')
         offers = want.get('kwork_count')
         if isinstance(offers, int) and offers >= 0:
+            # Число предложений нужно метке «успеть сейчас» и оценке конкуренции:
+            # строка причины остаётся для человека, колонка — для расчёта.
+            lead['competition'] = offers
             lead['reasons'] = lead['reasons'] + [f'Конкуренция: {offers} предложений']
         hired = ((want.get('user') or {}).get('data') or {}).get('wants_hired_percent')
         if isinstance(hired, str) and hired.isdigit():

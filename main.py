@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from radar.core import normalize_vacancy, TASK_TYPES
+from radar import reply as reply_engine
 from radar.ai import AIError, CloudAnalyzer, cloud_configuration, configured_model
 from radar.demo import seed
 from radar import fl
@@ -343,7 +344,7 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                                     '/api/v1/leads/{id}/intelligence','/api/v1/organizations/{id}','/api/v1/jobs',
                                     '/api/v1/jobs/{id}','/api/v1/ranking','/api/v1/quality'],
                             'POST':['/api/v1/import/search','/api/v1/import/hh','/api/v1/import/fl','/api/v1/leads/{id}/pipeline',
-                                    '/api/v1/leads/{id}/consult',
+                                    '/api/v1/leads/{id}/consult','/api/v1/leads/{id}/draft','/api/v1/leads/{id}/outreach',
                                     '/api/v1/leads/{id}/interactions','/api/v1/jobs/run','/api/v1/jobs/{id}/retry',
                                     '/api/v1/pipeline/requeue-skipped'],
                             'PATCH':['/api/v1/leads/{id}','/api/v1/organizations/{id}']},
@@ -638,13 +639,31 @@ def build_handler(store: Store, client_factory=None, ai_factory=None, runtime=No
                     lead = store.get(int(m.group(1)))
                     if not lead:
                         return self.respond({'error':'Лид не найден'},404)
-                    if sources.telegram_lead(lead) or flag('RADAR_MVP_ENABLED') and not cloud_allowed(lead):
-                        return self.respond({'error':'Источник не разрешён для облачного анализа'},422)
-                    ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment('writer')
-                    draft = ai.draft(lead, store.organization(lead['organization_id']) or {}, lead['dossier'] or lead['ai_analysis'])
-                    if not store.save_generated_draft(lead['id'],version_key(lead),draft,ai.model):
+                    # Черновик по умолчанию собирается локально: бесплатно, мгновенно и
+                    # на любом источнике. Это подготовка текста, а не отправка — сообщение
+                    # заказчику оператор отправляет сам.
+                    draft = reply_engine.compose(lead)
+                    model = 'local'
+                    warnings = reply_engine.lint(draft)
+                    if data.get('cloud') is True:
+                        # Платный вызов — только по явному запросу оператора.
+                        if sources.telegram_lead(lead) or flag('RADAR_MVP_ENABLED') and not cloud_allowed(lead):
+                            return self.respond({'error':'Источник не разрешён для облачного анализа'},422)
+                        ai = ai_factory() if ai_factory else CloudAnalyzer.from_environment('writer')
+                        try:
+                            draft = ai.draft(lead, store.organization(lead['organization_id']) or {},
+                                             lead['dossier'] or lead['ai_analysis'])
+                            model = ai.model
+                        except (AIError, ProviderError) as error:
+                            warnings.append(f'Облачный черновик недоступен: {error}')
+                    if not store.save_generated_draft(lead['id'],version_key(lead),draft,model):
                         return self.respond({'error':'Публикация изменилась'},409)
-                    return self.respond({'draft':draft,'model':ai.model})
+                    return self.respond({'draft':draft,'model':model,'warnings':warnings,
+                                         'urgent':lead.get('urgent')})
+                if m := re.fullmatch(r'/api/v1/leads/(\d+)/outreach', path):
+                    # Ручная отметка отклика: пишет TTFR и исход, ничего не отправляет.
+                    result = store.mark_outreach(int(m.group(1)), str(data.get('channel') or 'manual'))
+                    return self.respond(result,201) if result else self.respond({'error':'Лид не найден'},404)
                 if m := re.fullmatch(r'/api/v1/leads/(\d+)/pipeline',path):
                     job=store.queue_pipeline(int(m.group(1)),force=data.get('force') is True)
                     return self.respond({'job':job} if job else {'error':'Лид не найден'},202 if job else 404)
@@ -807,9 +826,13 @@ def main():
     args = parser.parse_args()
     load_env(ROOT / '.env')
     if args.quality_report:
-        # Fixtures only: the metric must be printable without touching the database.
+        # Fixtures plus the live database when it exists. The report is read-only: it must
+        # never migrate or rescore the working base just to print numbers.
         from radar import quality
-        print(quality.text_report())
+        from radar.preview import ReadOnlyStore
+        db_path = database_path(ROOT)
+        store = ReadOnlyStore(db_path) if db_path.exists() else None
+        print(quality.text_report(store))
         return
     db_path = database_path(ROOT)
     fresh_install = not db_path.exists()

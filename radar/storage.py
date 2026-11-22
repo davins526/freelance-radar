@@ -1,6 +1,7 @@
 """Persistent CRM storage, backwards-compatible with v0.2/v0.3."""
 from __future__ import annotations
 import json
+import statistics
 from contextlib import contextmanager
 import sqlite3
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 from radar import crm, dedup, background
+from radar import reply as reply_engine
 from radar.search import PROJECT_FORMAT, SMALL_PROJECT
 from radar.sources import URL_MIRROR_SOURCES, canonical_link, telegram_lead
 from radar.settings import flag, number, cloud_allowed
@@ -104,7 +106,10 @@ class Store:
             for field, definition in (('ai_analysis', "TEXT NOT NULL DEFAULT '{}'"),
                                       ('ai_model', "TEXT NOT NULL DEFAULT ''"),
                                       ('ai_updated', "TEXT NOT NULL DEFAULT ''"),
-                                      ('description_excerpt', 'INTEGER NOT NULL DEFAULT 0')):
+                                      ('description_excerpt', 'INTEGER NOT NULL DEFAULT 0'),
+                                      # Число предложений/откликов на заказ. Нужно метке
+                                      # «успеть сейчас»; NULL = источник не сообщает.
+                                      ('competition', 'INTEGER')):
                 if field not in original:
                     con.execute(f'ALTER TABLE leads ADD COLUMN {field} {definition}')
             con.execute('CREATE INDEX IF NOT EXISTS idx_leads_score ON leads(score DESC)')
@@ -329,6 +334,11 @@ class Store:
         out['effective_task_type'], out['task_kind_source'] = taskkind.resolve(
             out['dossier'], qualification, out['task_type'], out['title'], out['description'],
             demo=bool(out.get('demo')))
+        # Отклик и метка срочности считаются на чтении. Старые строки в базе хранят
+        # шаблонный текст «готов обсудить», и карточка не должна его показывать.
+        if not out.get('reply') or reply_engine.lint(out.get('reply')):
+            out['reply'] = reply_engine.compose(out)
+        out['urgent'] = reply_engine.urgency(out)
         if out['route'] or out['dossier']:
             out['commercial'] = commercial(out)
         return out
@@ -343,7 +353,7 @@ class Store:
         fields = ['source','external_id','title','employer','description','url','published_at',
                   'salary_from','salary_to','currency','employment','schedule','config_names',
                   'config_kind','project_type','complexity','score','reasons','risks',
-                  'questions','reply','demo','employer_id','deadline']
+                  'questions','reply','demo','employer_id','deadline','competition']
         excerpt = bool(lead.get('description_excerpt'))
         values = [json.dumps(lead.get(k, []), ensure_ascii=False) if k in JSON_FIELDS
                    else lead.get(k, '' if k in ('employer_id','deadline') else None) for k in fields]
@@ -828,6 +838,107 @@ class Store:
                   FROM commercial_events WHERE at>=datetime('now','-7 days') GROUP BY kind""").fetchall()
         return {'period_days': 7, 'events': {r['kind']:{k:r[k] for k in ('events','leads','rub_minor','minutes')} for r in rows}}
 
+    @staticmethod
+    def _seconds_between(start, end=None):
+        """Секунды между двумя отметками; понимает SQLite CURRENT_TIMESTAMP и ISO."""
+        if not start:
+            return None
+        try:
+            begin = datetime.fromisoformat(str(start).replace('Z', '+00:00'))
+            finish = datetime.fromisoformat(str(end).replace('Z', '+00:00')) if end else datetime.now(timezone.utc)
+        except ValueError:
+            return None
+        if begin.tzinfo is None:
+            begin = begin.replace(tzinfo=timezone.utc)
+        if finish.tzinfo is None:
+            finish = finish.replace(tzinfo=timezone.utc)
+        return max(0, int((finish - begin).total_seconds()))
+
+    def mark_outreach(self, lead_id, channel='manual'):
+        """Отметить, что оператор откликнулся сам. Ничего и никому не отправляет.
+
+        Пишет одно событие ``outreach_marked`` с TTFR (время от первого появления лида)
+        и канонический исход ``outreach`` для калибровки. Повторная отметка не сбрасывает
+        TTFR: первое касание — то, что измеряется.
+        """
+        with self.connect() as con:
+            con.execute('BEGIN IMMEDIATE')
+            row = con.execute('SELECT id,first_seen,url,demo FROM leads WHERE id=?', (lead_id,)).fetchone()
+            if not row or row['demo']:
+                return None
+            first = con.execute('''SELECT created_at,details FROM lead_events
+                WHERE lead_id=? AND type='outreach_marked' ORDER BY id LIMIT 1''', (lead_id,)).fetchone()
+            if first:
+                details = json.loads(first['details'] or '{}')
+                return {'lead_id': lead_id, 'ttfr_seconds': details.get('ttfr_seconds'),
+                        'marked_at': first['created_at'], 'repeat': True}
+            ttfr = self._seconds_between(row['first_seen'])
+            crm.add_event(con, lead_id, 'outreach_marked',
+                          {'ttfr_seconds': ttfr, 'channel': str(channel or 'manual')[:40],
+                           'url': row['url']}, 'user')
+            self._record_outcome(con, lead_id, 'outreach', 'outreach')
+            marked = con.execute('''SELECT created_at FROM lead_events
+                WHERE lead_id=? AND type='outreach_marked' ORDER BY id DESC LIMIT 1''', (lead_id,)).fetchone()[0]
+            return {'lead_id': lead_id, 'ttfr_seconds': ttfr, 'marked_at': marked, 'repeat': False}
+
+    def outreach_metrics(self, top=10):
+        """TTFR по топ-10 ленты (медиана) и конверсия отклик → ответ → взятие в работу.
+
+        Источник истины — события: ``outreach_marked`` (ручная отметка, несёт TTFR) и
+        ``rank_outcome`` (канонические исходы, которые пишут статус, взаимодействия и
+        коммерческие события). Демо-лиды исключены: это не настоящие заказы.
+        """
+        with self.connect() as con:
+            first = {}
+            for row in con.execute('''SELECT e.lead_id,e.created_at,e.details,l.first_seen
+                    FROM lead_events e JOIN leads l ON l.id=e.lead_id
+                    WHERE e.type='outreach_marked' AND l.demo=0
+                    AND e.id IN (SELECT MIN(id) FROM lead_events
+                                 WHERE type='outreach_marked' GROUP BY lead_id)'''):
+                details = json.loads(row['details'] or '{}')
+                ttfr = details.get('ttfr_seconds')
+                if not isinstance(ttfr, int):
+                    ttfr = self._seconds_between(row['first_seen'], row['created_at'])
+                first[int(row['lead_id'])] = ttfr
+            outcomes = {}
+            for row in con.execute('''SELECT e.lead_id,e.details
+                    FROM lead_events e JOIN leads l ON l.id=e.lead_id
+                    WHERE e.type='rank_outcome' AND l.demo=0'''):
+                outcome = (json.loads(row['details'] or '{}') or {}).get('outcome')
+                if outcome:
+                    outcomes.setdefault(int(row['lead_id']), set()).add(outcome)
+            version = scoring.version_label()
+            top_ids = {int(row[0]) for row in con.execute(
+                'SELECT lead_id FROM ranking_exposures WHERE version=? AND position<=?', (version, top))}
+
+        def median(values):
+            values = [value for value in values if isinstance(value, int)]
+            if not values:
+                return {'samples': 0, 'median_seconds': None, 'median_hours': None}
+            middle = statistics.median(values)
+            return {'samples': len(values), 'median_seconds': int(round(middle)),
+                    'median_hours': round(middle / 3600, 2)}
+
+        outreach = set(first)
+        replied = {lead_id for lead_id, seen in outcomes.items()
+                   if 'customer_replied' in seen or 'taken_to_work' in seen}
+        taken = {lead_id for lead_id, seen in outcomes.items() if 'taken_to_work' in seen}
+
+        def rate(part, whole):
+            return round(len(part) / len(whole), 3) if whole else None
+
+        return {
+            'top': top, 'version': version,
+            'ttfr_top10': median([value for lead_id, value in first.items() if lead_id in top_ids]),
+            'ttfr_all': median(list(first.values())),
+            'funnel': {'outreach': len(outreach), 'replied': len(replied), 'taken': len(taken)},
+            'conversion': {
+                'outreach_to_reply': rate(replied & outreach, outreach),
+                'reply_to_taken': rate(taken & outreach, replied & outreach),
+                'outreach_to_taken': rate(taken & outreach, outreach),
+            },
+        }
+
     def save_generated_draft(self, lead_id, version, draft, model):
         with self.connect() as con:
             con.execute('BEGIN IMMEDIATE')
@@ -1241,5 +1352,6 @@ class Store:
             result['dossiers'] = con.execute("SELECT COUNT(*) FROM leads WHERE dossier<>'{}'").fetchone()[0]
             result['revision'] = con.execute('SELECT COALESCE(MAX(id),0) FROM lead_events').fetchone()[0]
             result['outcomes'] = self.outcome_summary()
+            result['outreach'] = self.outreach_metrics()
             result['models'] = self.model_usage()
             return result

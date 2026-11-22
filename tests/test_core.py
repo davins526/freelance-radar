@@ -1,5 +1,6 @@
 import unittest
 from radar.core import normalize_vacancy, plain_text, configuration_kind
+from radar import reply
 
 
 def sample(name='Задача по 1С', description='', **extra):
@@ -65,7 +66,11 @@ class CoreTests(unittest.TestCase):
     def test_generated_reply_no_invented_employer(self):
         x=normalize_vacancy(sample(name='1С обработка',description='разовая задача'))
         self.assertIn('Здравствуйте',x['reply'])
-        self.assertIn('Увидел ваше объявление',x['reply'])
+        # Отклик ссылается на задачу, а не на «увидел ваше объявление»: это признак
+        # массовой рассылки, который запрещён критериями приёмки (radar/reply.py).
+        self.assertNotIn('Увидел ваше объявление',x['reply'])
+        self.assertEqual(reply.lint(x['reply']), [])
+        self.assertIn('1С обработка', x['reply'])
         self.assertIn('Не',x['config_kind'])
 
     def test_generic_project_uses_generic_assessment(self):

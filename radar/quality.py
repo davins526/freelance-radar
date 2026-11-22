@@ -195,6 +195,9 @@ def report(store=None):
                'criteria': criteria, 'ranking': {'version': scoring.version_label()}}
     if store is not None:
         payload['live'] = live(store)
+        # TTFR и конверсия откликов: без них калибровка ранжирования по исходам
+        # опиралась бы только на статусы, а не на измеренную скорость реакции.
+        payload['outreach'] = store.outreach_metrics()
         if payload['live']['feed_missing_required_field']:
             criteria.append({'criterion': 'every feed lead has source/link/date/description',
                              'value': payload['live']['feed_missing_required_field'], 'threshold': 0,
@@ -251,6 +254,28 @@ def summary(store=None):
             'ranking': payload['ranking']['version']}
 
 
+def percent_text(value):
+    return '—' if value is None else f'{round(value * 100)}%'
+
+
+def hours_text(measure):
+    if not measure or measure.get('median_hours') is None:
+        return '—'
+    hours = measure['median_hours']
+    return f'{hours:g} ч'
+
+
+def samples_text(value):
+    value = int(value)
+    if value % 10 == 1 and value % 100 != 11:
+        word = 'замер'
+    elif value % 10 in (2, 3, 4) and value % 100 not in (12, 13, 14):
+        word = 'замера'
+    else:
+        word = 'замеров'
+    return f'{value} {word}'
+
+
 def text_report(store=None):
     """Human-readable «запрос → собрано → релевантных → в ленте → вердикт» table."""
     payload = report(store)
@@ -288,6 +313,19 @@ def text_report(store=None):
         lines.append('')
         lines.append(f"БД: лидов {live_['leads']}, в ленте {live_['feed']}, в аудите {live_['gated']}, "
                      f"в ленте без обязательных полей {live_['feed_missing_required_field']}")
+    if 'outreach' in payload:
+        outreach = payload['outreach']
+        ttfr = outreach['ttfr_top10']
+        every = outreach['ttfr_all']
+        conversion = outreach['conversion']
+        lines.append('')
+        lines.append(f"отклики: откликнулись {outreach['funnel']['outreach']}, "
+                     f"ответили {outreach['funnel']['replied']}, взяли {outreach['funnel']['taken']} · "
+                     f"ответ {percent_text(conversion['outreach_to_reply'])}, "
+                     f"взятие {percent_text(conversion['outreach_to_taken'])}")
+        lines.append(f"TTFR топ-{outreach['top']}: медиана {hours_text(ttfr)} "
+                     f"({samples_text(ttfr['samples'])}) · по всем откликам {hours_text(every)} "
+                     f"({samples_text(every['samples'])})")
     lines.append('')
     lines.append(f"ranking: {payload['ranking']['version']} · итог: {'OK' if payload['ok'] else 'ЕСТЬ ОТКАЗЫ'}")
     return '\n'.join(lines)

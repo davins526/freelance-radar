@@ -138,6 +138,7 @@ class KworkTests(unittest.TestCase):
         self.assertEqual((lead['salary_from'], lead['salary_to'], lead['currency']), (8000.0, 24000.0, 'RUB'))
         self.assertEqual(lead['deadline'], '2026-11-24T00:00:07+03:00')
         self.assertIn('Конкуренция: 28 предложений', lead['reasons'])
+        self.assertEqual(lead['competition'], 28, 'число предложений хранится отдельно — для метки «успеть сейчас»')
         self.assertEqual(lead['published_at'], '2026-11-21T18:29:52+03:00')
 
     def test_ukrainian_archived_and_bitrix_projects_are_skipped(self):

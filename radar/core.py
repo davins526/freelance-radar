@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .search import PROJECT_FORMAT, SMALL_PROJECT
+from . import reply as reply_engine
 
 TASK_TYPES = ('development', 'consultation', 'other', 'unclear')
 
@@ -151,9 +152,7 @@ def normalize_vacancy(data: dict[str, Any], *, demo: bool = False, source: str =
         complexity = SMALL_PROJECT
     else:
         complexity = 'Неизвестно'
-    reply = (f'Здравствуйте! Увидел ваше объявление «{title}». '
-             f'Готов обсудить задачу и уточнить требования. {questions[0]}')
-    return {
+    lead = {
         'source': source, 'external_id': str(data.get('id') or ''), 'title': title,
         'employer_id': str(employer_data.get('id') or '') if isinstance(employer_data, dict) else '',
         'employer': plain_text(str(employer)), 'description': description,
@@ -167,5 +166,9 @@ def normalize_vacancy(data: dict[str, Any], *, demo: bool = False, source: str =
         'project_type': PROJECT_FORMAT if is_project else 'Не подтверждено',
         'complexity': complexity, 'score': score,
         'reasons': reasons, 'risks': risks, 'questions': questions,
-        'reply': reply[:4000], 'demo': bool(demo),
+        'demo': bool(demo),
     }
+    # Отклик собирается под конкретное ТЗ (radar/reply.py): суть задачи словами заказчика,
+    # конфигурация, 1–2 уточнения из текста, срок и формат. Никаких «готов обсудить».
+    lead['reply'] = reply_engine.compose(lead)[:4000]
+    return lead

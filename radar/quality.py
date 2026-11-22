@@ -208,9 +208,9 @@ def live(store):
                 FROM leads GROUP BY source ORDER BY n DESC''').fetchall()
         gates = con.execute("""SELECT rank_gate, COUNT(*) FROM leads
                 WHERE COALESCE(rank_gate,'')<>'' GROUP BY 1 ORDER BY 2 DESC""").fetchall()
-        incomplete = con.execute("""SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')=''
+        incomplete = con.execute("""SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')='' AND demo=0
                 AND (COALESCE(url,'')='' OR COALESCE(published_at,'')='' OR COALESCE(description,'')='')""").fetchone()[0]
-        dated = con.execute("""SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')=''
+        dated = con.execute("""SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')='' AND demo=0
                 AND COALESCE(published_at,'')<>''""").fetchone()[0]
         feed = con.execute("SELECT COUNT(*) FROM leads WHERE COALESCE(rank_gate,'')=''").fetchone()[0]
     return {'leads': total, 'feed': feed, 'gated': total - feed,

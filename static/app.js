@@ -198,10 +198,11 @@
           : state.mode === 'all'
             ? 'Измените фильтры, загрузите заказы или добавьте объявление вручную.'
             : `В режиме ${state.mode.toUpperCase()} пока нет подходящих задач. Тип работы берётся из досье DeepSeek, классификации Jev или, если ИИ ещё не запускался, из текста объявления (помечено ≈).`;
-        $('lead-list').innerHTML=`<div class="empty-state"><h3>Ничего не найдено</h3><p>${escapeHtml(hint)}</p>${
+        $('lead-list').innerHTML=`<div class="empty-state"><h3>Ничего не найдено</h3><p>${escapeHtml(hint)}</p><div id="empty-warnings"></div>${
           query ? '<button class="btn btn-secondary" id="empty-reset-search">Сбросить поиск</button>'
           : state.mode === 'all' ? '<button class="btn btn-secondary" id="empty-import">+ Добавить объявление</button>'
             : '<button class="btn btn-secondary" id="empty-reset-mode">Показать все задачи</button>'}</div>`;
+        renderEmptyWarnings();
         if (query) $('empty-reset-search')?.addEventListener('click', () => {
           state.search = '';
           const input = $('query');
@@ -1090,6 +1091,15 @@
     const base = label.textContent.replace(/\s*·\s*⚠.*$/s, '');
     label.textContent = configWarnings.length ? `${base} · ⚠ ${configWarnings.join(' ')}` : base;
     if (configWarnings.length) label.title = configWarnings.join('\n');
+    renderEmptyWarnings();
+  }
+  // An empty feed must say *why* it is empty next to the empty state, not only in the
+  // footer: «RADAR_POLL_SOURCES пуст» is the difference between a broken build and a setting.
+  function renderEmptyWarnings() {
+    const box = $('empty-warnings');
+    if (!box) return;
+    box.innerHTML = configWarnings.length
+      ? `<p class="crm-muted">⚠ ${configWarnings.map(warning => escapeHtml(warning)).join('<br>⚠ ')}</p>` : '';
   }
   function showAIStatus(s) {
     const label=$('ai-state');

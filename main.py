@@ -7,6 +7,8 @@ import json
 import time
 import os
 import re
+import socket
+import sqlite3
 import threading
 import webbrowser
 from datetime import datetime, timezone
@@ -232,6 +234,29 @@ def project_pending(rows):
     return rows
 
 
+class RadarHTTPServer(ThreadingHTTPServer):
+    """Слушатель, который не делит порт со второй копией.
+
+    На Windows ``SO_REUSEADDR`` позволяет двум процессам слушать один и тот же порт: вторая
+    копия молча запускалась, и обе писали в одну базу. Эксклюзивная привязка превращает это
+    в понятную ошибку «порт занят».
+    """
+
+    allow_reuse_address = os.name != 'nt'
+
+
+def port_busy_error(port):
+    """Проверить порт до открытия базы: вторая копия не должна успеть мигрировать базу."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        if os.name != 'nt':
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(('127.0.0.1', port))
+        except OSError as error:
+            return error
+    return None
+
+
 def runtime_warnings(store=None):
     """Configuration states that make a working build look broken in the interface."""
     from radar.settings import selected
@@ -244,6 +269,14 @@ def runtime_warnings(store=None):
                             'попадут в REVIEW без квалификации и не получат тип задачи.')
         if not selected('RADAR_POLL_SOURCES'):
             warnings.append('RADAR_POLL_SOURCES пуст: плановый сбор выключен.')
+        # The daily ledger cap is checked before every paid call, so a cap below one run's
+        # ceiling silently turns the rest of the day's runs into «дневной лимит исчерпан».
+        per_run = number('RADAR_SCHEDULE_JEV_CAP', 20, 0, 100) + number('RADAR_SCHEDULE_DEEP_CAP', 10, 0, 100)
+        daily = number('RADAR_DAILY_MODEL_CALLS', 30, 0, 1000)
+        if per_run and daily < per_run:
+            warnings.append(f'RADAR_DAILY_MODEL_CALLS={daily} меньше потолка одного прогона '
+                            f'({per_run} = Jev + DeepSeek): после {daily} платных вызовов за день '
+                            f'остальные задания встанут с ошибкой «дневной лимит исчерпан».')
         if store is not None and store.count() == 0:
             warnings.append('База пуста: выполните поиск по площадкам, включите RADAR_POLL_SOURCES '
                             'или добавьте объявление вручную.')
@@ -845,9 +878,36 @@ def main():
                         help='Размер окна поиска для --scan-sources-once (1..30, по умолчанию 30)')
     parser.add_argument('--quality-report', action='store_true',
                         help='Напечатать метрику отбора (precision/recall по разметке) и выйти')
+    parser.add_argument('--top', nargs='?', const=10, type=int, metavar='N',
+                        help='Напечатать приоритетную ленту в консоль (по умолчанию 10) и выйти')
+    parser.add_argument('--audit', action='store_true',
+                        help='С --top: напечатать причины отбора вместо ленты')
     parser.add_argument('--process-jobs-once', action='store_true', help='Выполнить до 30 заданий из очереди и выйти')
     args = parser.parse_args()
     load_env(ROOT / '.env')
+    if args.top is not None:
+        # Read-only: the morning look must not migrate, rescore or lock the working base.
+        from radar.preview import ReadOnlyStore
+        from radar import terminal
+        if not 1 <= args.top <= 100:
+            parser.exit(2, '--top принимает от 1 до 100 записей\n')
+        db_path = database_path(ROOT)
+        if not db_path.exists():
+            print(f'База данных не найдена: {db_path}')
+            print('Первый запуск создаёт базу: python main.py (или python main.py --demo для проверки интерфейса).')
+            return
+        store = ReadOnlyStore(db_path)
+        print(f'База данных: {db_path}')
+        try:
+            report = (terminal.audit_lines(store, args.top) if args.audit
+                      else terminal.feed_lines(store, args.top))
+        except sqlite3.OperationalError as error:
+            # An old database is migrated on the first normal start. --top never writes,
+            # so it explains the situation instead of half-migrating the file.
+            parser.exit(1, f'База данных требует миграции ({error}).\n'
+                           f'Запустите python main.py один раз (приложение обновит схему), затем повторите --top.\n')
+        print('\n'.join(report))
+        return
     if args.quality_report:
         # Fixtures plus the live database when it exists. The report is read-only: it must
         # never migrate or rescore the working base just to print numbers.
@@ -859,6 +919,16 @@ def main():
         return
     db_path = database_path(ROOT)
     fresh_install = not db_path.exists()
+    will_serve = not args.headless and not (args.backup or args.scan_once or args.scan_fl_once
+                                            or args.scan_sources_once or args.process_jobs_once)
+    if will_serve:
+        busy = port_busy_error(args.port)
+        if busy:
+            # Checked before the database is opened: the second copy must not migrate or
+            # rescore the base of the copy that is already running.
+            parser.exit(1, f'Порт {args.port} занят или недоступен: {busy}.\n'
+                           f'Закройте другую копию Radar или запустите с другим портом: '
+                           f'python main.py --port {args.port + 1}\n')
     store = Store(db_path)
     # Printed on every start: the operator must see which database is actually in use.
     print(f'База данных: {db_path}')
@@ -922,7 +992,13 @@ def main():
         print(json.dumps(results,ensure_ascii=False,indent=2))
         return
     runtime = background.Background(store, search_sources)
-    server = None if args.headless else ThreadingHTTPServer(('127.0.0.1', args.port), build_handler(store,runtime=runtime))
+    try:
+        server = None if args.headless else RadarHTTPServer(('127.0.0.1', args.port), build_handler(store,runtime=runtime))
+    except OSError as error:
+        # A second copy or another program on the port is an operator situation, not a crash:
+        # print what happened and which port is free to use instead of a traceback.
+        parser.exit(1, f'Порт {args.port} занят или недоступен: {error}.\n'
+                       f'Закройте другую копию Radar или запустите с другим портом: python main.py --port {args.port + 1}\n')
     url = f'http://127.0.0.1:{server.server_port}' if server else 'фоновый режим без HTTP'
     print(f'{APP_NAME} готов: {url}')
     print('Для остановки нажмите Ctrl+C. Интернет нужен для поиска по площадкам и облачного ИИ.')

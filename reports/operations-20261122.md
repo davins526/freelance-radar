@@ -21,6 +21,7 @@
 | `tests/test_port_exclusive.py` (новый, 3 теста) | Порт занят: сообщение вместо traceback, второй сервер на том же порту падает. |
 | `tests/test_operator_warnings.py` (новый, 4 теста) | Предупреждения: дневной лимит меньше потолка прогона, пустой `RADAR_POLL_SOURCES`, пустая база. |
 | `tests/test_schedule_recovery.py` (новый, 3 теста) | Зависший прогон (`running` старше 30 минут) освобождается на тике; свежий — по-прежнему блокирует; выключенный планировщик строки не трогает. |
+| `reports/operations-20261122.md`, `reports/atlas-feed.png` | Этот отчёт и снимок ленты из чистой установки (панель автообновления, скор, объяснения). |
 
 Полный прогон: **507 тестов OK** (`python -m unittest discover -s tests`), было 487.
 
@@ -55,7 +56,7 @@
 | 21 | Дневной лимит | `RADAR_DAILY_MODEL_CALLS=5` → `GET /api/v1/runtime` | `warnings: ["RADAR_DAILY_MODEL_CALLS=5 меньше потолка одного прогона (30 = Jev + DeepSeek)…"]` |
 | 22 | Автозапуск, проверка команд | `schtasks /query /tn RadarNoSuchTask`; `schtasks /create … /sc once …`; `/query`; `/delete` | отсутствующая задача → код 1; созданная → `/query` код 0; `/delete` код 0; `/sc onlogon` без прав администратора → код 1 («Отказано в доступе») — отражено в инструкции |
 | 23 | Тесты | `python -m unittest discover -s tests` | `Ran 507 tests`, `OK` |
-| 24 | Финальная сборка из коммита | `python tools/build_release.py` после `git commit` (`cc083aa`) | архив `release/PRE-RELEASE-0.5.2.zip` (204 файла, 1 388 050 байт), прежний сохранён как `release/PRE-RELEASE-0.5.2-before-ops.zip`; распакован в третий пустой каталог, запущен: `/api/health` → `ok`, планировщик `enabled: true` (08:00–22:00, 120 мин), `--top 3` и `--quality-report` (`итог: OK`) работают |
+| 24 | Финальная сборка из коммита | `python tools/build_release.py` после `git commit` (`e3cea68`) | архив `release/PRE-RELEASE-0.5.2.zip` (205 файлов, 1 390 049 байт, `VERSION.txt` → `Revision: e3cea68`), прежний сохранён как `release/PRE-RELEASE-0.5.2-before-ops.zip`; распакован в пустой каталог, запущен: `/api/health` → `ok`, планировщик показывает окно 08:00–22:00 и интервал 120 мин, `--top 2` и `tools/check_db.py` (`quick_check: ok`, 337/144/193) работают |
 
 Отдельно проверено, что `--top` не пишет в базу: тест сравнивает `st_mtime_ns` файла до и
 после вызова.

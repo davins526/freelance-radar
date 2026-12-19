@@ -1,5 +1,5 @@
 Radar Project 0.5.3 — release
-Revision: 6390f3a (source) + release metadata
+Revision: 9c15727 (source) + release metadata
 Built: 2026-11-22
 Python: 3.11+
 Jev model: typesafe/jev-1.14
